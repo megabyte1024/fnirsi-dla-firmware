@@ -11,6 +11,7 @@
 #include "data_link.h"
 #include "data_path.h"
 #include "delay.h"
+#include "flash.h"
 #include "sample_offer.h"
 #include "usb3_descriptors.h"
 #include "wch-ch56x-lib/usb/usb30.h"
@@ -111,9 +112,19 @@ static void set_endpoints(void) {
   usb_device_set_endpoint_mask(&usb_device_0, ENDPOINT_1_TX | ENDPOINT_2_RX | ENDPOINT_2_TX);
 }
 
+static void set_serial_from_chip_id(void) {
+  enum : uint32_t { kChipIdAddress = 0x77FE4u, kChipIdWords = 2u };
+  uint32_t words[kChipIdWords];
+  uint8_t chip_id[USB3_CHIP_ID_BYTES];
+  if (flash_read(kChipIdAddress, words, kChipIdWords) != kFlashOk) return;
+  for (uint32_t i = 0; i < USB3_CHIP_ID_BYTES; ++i) chip_id[i] = (uint8_t)(words[i / 4u] >> (8u * (i % 4u)));
+  usb3_set_chip_id(chip_id);
+}
+
 void usb3_init(Usb3CommandHandler handler, Usb3VendorHandler vendor) {
   command_handler = handler;
   vendor_handler = vendor;
+  set_serial_from_chip_id();
   set_descriptors();
   set_endpoints();
   blackbox_log(1, 0);
@@ -144,8 +155,7 @@ bool usb30_take_ep_in(uint8_t endp_num) {
     }
   }
   usb30_in_clear_interrupt(SAMPLE_ENDPOINT);
-  left = sample_offer_done(&offer, USBSS->UEP1_TX_CTRL);
-  if (sample_done != NULL) sample_done(left);
+  if (sample_offer_done(&offer, USBSS->UEP1_TX_CTRL, &left) && sample_done != NULL) sample_done(left);
   USBSS->USB_STATUS = TRANSFER_DONE;
   return true;
 }
@@ -170,9 +180,10 @@ void usb30_clear_endpoint_halt(uint8_t endpoint_address) {
   blackbox_log(0x43, endpoint_address);
   reset_command_endpoints(endpoint_address);
   if (endpoint_address != (SAMPLE_ENDPOINT | IN)) return;
-  data_link_halt();
+  const uint32_t control = USBSS->UEP1_TX_CTRL;
   usb30_in_clear_interrupt_all(SAMPLE_ENDPOINT);
-  sample_offer_clear(&offer, sample_done);
+  sample_offer_clear(&offer, control, sample_done);
+  data_link_halt();
 }
 
 void usb3_interrupt(void) { USBSS_IRQHandler(); }

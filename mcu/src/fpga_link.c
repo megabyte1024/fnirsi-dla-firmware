@@ -21,10 +21,17 @@ enum : uint32_t {
   kUserFieldMask = 0x03,
   kUserFieldRead = 0x01,
   kPb23PulseMs = 100,
+  kSupplySettleMs = 5,
   kSendPolls = 1000,
+  kPinFpgaRequests = 1u << 18,
+  kPinFpgaDataValid = 1u << 6,
+  kQuietPollsBeforeSend = 2,
+  kMostPollsBeforeSend = 20,
+  kQuietPollUs = 1,
   kSendPollUs = 10,
   kReplyPolls = 100,
   kReplyPollMs = 1,
+  kReplyBytes = 5,
   kRxBufferBytes = 4096,
 };
 
@@ -105,13 +112,18 @@ void fpga_link_init(void) {
   R8_HSPI_INT_FLAG = kFlagAll;
 }
 
+static uint8_t pb23_level;
+
 void fpga_link_set_pb23(uint8_t level) {
+  pb23_level = level != 0;
   if (level != 0) {
     R32_PB_OUT |= kPinPb23;
   } else {
     R32_PB_CLR = kPinPb23;
   }
 }
+
+void fpga_link_toggle_pb23(void) { fpga_link_set_pb23(!pb23_level); }
 
 void fpga_link_set_pb22(uint8_t level) {
   if (level != 0) {
@@ -124,8 +136,14 @@ void fpga_link_set_pb22(uint8_t level) {
 void fpga_link_set_pb24(uint8_t level) {
   if (level != 0) {
     R32_PB_OUT |= kPinPb24;
+    delay_ms(kSupplySettleMs);
+    R32_PA_DIR |= kPortAOutputs;
+    R8_HSPI_CTRL |= kCtrlEnable;
   } else {
-    R32_PB_CLR = kPinPb24;
+    R8_HSPI_CTRL &= (uint8_t)~kCtrlEnable;
+    R32_PA_DIR &= ~kPortAOutputs;
+    pb23_level = 0;
+    R32_PB_CLR = kPinPb22 | kPinPb23 | kPinPb24;
   }
 }
 
@@ -166,17 +184,33 @@ static void set_user_field(uint32_t field) {
   R32_HSPI_UDF1 = (R32_HSPI_UDF1 & ~kUserFieldMask) | field;
 }
 
+static volatile uint32_t transmits_done_in_interrupt;
+
+void fpga_link_note_transmit_done(void) { ++transmits_done_in_interrupt; }
+
+static void wait_for_quiet_link(void) {
+  uint32_t quiet = 0;
+  for (uint32_t poll = 1;; ++poll) {
+    quiet = (R32_PA_PIN & (kPinFpgaRequests | kPinFpgaDataValid)) == 0 ? quiet + 1 : 0;
+    if (quiet >= kQuietPollsBeforeSend || poll >= kMostPollsBeforeSend) return;
+    delay_us(kQuietPollUs);
+  }
+}
+
 static enum FpgaLinkResult send_word(uint32_t word) {
+  wait_for_quiet_link();
   tx_word = word;
   R16_HSPI_DMA_LEN0 = sizeof word - 1;
   R16_HSPI_DMA_LEN1 = sizeof word - 1;
   R8_HSPI_INT_FLAG = kFlagTransmitDone;
+  const uint32_t done_before = transmits_done_in_interrupt;
   R8_HSPI_CTRL |= kCtrlSoftwareSend;
   for (uint32_t poll = 0; poll < kSendPolls; ++poll) {
     if ((R8_HSPI_INT_FLAG & kFlagTransmitDone) != 0) {
       R8_HSPI_INT_FLAG = kFlagTransmitDone;
       return kFpgaLinkOk;
     }
+    if (transmits_done_in_interrupt != done_before) return kFpgaLinkOk;
     delay_us(kSendPollUs);
   }
   return kFpgaLinkSendTimeout;
@@ -187,7 +221,7 @@ enum FpgaLinkResult fpga_link_write(uint16_t reg, uint16_t value) {
   return send_word(((uint32_t)reg << kRegisterShift) | value);
 }
 
-enum FpgaLinkResult fpga_link_read(uint16_t reg, struct FpgaLinkReply* reply) {
+static enum FpgaLinkResult read_once(uint16_t reg, struct FpgaLinkReply* reply) {
   set_user_field(kUserFieldRead);
   R32_HSPI_RX_ADDR0 = (uint32_t)(uintptr_t)rx_buffer;
   R32_HSPI_RX_ADDR1 = (uint32_t)(uintptr_t)rx_buffer;
@@ -201,10 +235,19 @@ enum FpgaLinkResult fpga_link_read(uint16_t reg, struct FpgaLinkReply* reply) {
       reply->length0 = R16_HSPI_RX_LEN0;
       reply->length1 = R16_HSPI_RX_LEN1;
       reply->word = rx_buffer[0];
-      if ((reply->status & (kStatusCrcError | kStatusSequenceMismatch)) != 0) clear_sequence(&R8_HSPI_RX_SC);
-      return kFpgaLinkOk;
+      if ((reply->status & (kStatusCrcError | kStatusSequenceMismatch)) != 0) {
+        clear_sequence(&R8_HSPI_RX_SC);
+        return kFpgaLinkBadReply;
+      }
+      return reply->length0 == kReplyBytes ? kFpgaLinkOk : kFpgaLinkBadReply;
     }
     delay_ms(kReplyPollMs);
   }
   return kFpgaLinkReplyTimeout;
+}
+
+enum FpgaLinkResult fpga_link_read(uint16_t reg, struct FpgaLinkReply* reply) {
+  const enum FpgaLinkResult first = read_once(reg, reply);
+  if (first != kFpgaLinkBadReply) return first;
+  return read_once(reg, reply);
 }

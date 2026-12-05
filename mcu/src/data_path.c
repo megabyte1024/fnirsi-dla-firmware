@@ -4,10 +4,11 @@
 
 #include "data_path.h"
 
-#include "blackbox.h"
 
 #define SEQUENCE_SHIFT 21u
 #define SEQUENCE_MASK 0x1Fu
+
+enum { kEndMarkerNone = 0, kEndMarkerDue = 1, kEndMarkerSent = 2 };
 
 static uint32_t wrap(uint32_t offset) { return offset % DATA_RING_BYTES; }
 
@@ -26,8 +27,6 @@ void data_path_start(struct DataPath* path, uint32_t* rx0, uint32_t* rx1) {
   path->fault = DATA_FAULT_NONE;
   path->stopped = 0;
   path->restarts = 0;
-  path->repeats = 0;
-  path->repeat_waiting = 0;
   path->pending = 0;
   path->send = 0;
   path->transfer_bytes = 0;
@@ -37,6 +36,8 @@ void data_path_start(struct DataPath* path, uint32_t* rx0, uint32_t* rx1) {
   path->fault_at = 0;
   path->halts = 0;
   path->halt_position = 0;
+  path->end_marker = kEndMarkerNone;
+  path->idle_marker_done = 0;
   *rx0 = 0;
   *rx1 = DATA_BLOCK_BYTES;
 }
@@ -59,8 +60,6 @@ int data_path_block(struct DataPath* path, int status_ok, struct DataRx* rx) {
     return 0;
   }
   path->received += DATA_BLOCK_BYTES;
-  path->repeats = 0;
-  path->repeat_waiting = 0;
   if (path->block == 0) {
     path->block = 1;
     path->paused = (uint8_t)(path->pending > DATA_RESUME_PENDING_BYTES - DATA_WINDOW_BYTES);
@@ -86,6 +85,7 @@ int data_path_resume(struct DataPath* path) {
 int data_path_next(struct DataPath* path, struct DataTransfer* transfer) {
   uint32_t bytes = path->pending;
   if (path->stopped || path->fault != DATA_FAULT_NONE || path->in_flight || bytes == 0) return 0;
+  if (path->end_marker == kEndMarkerSent) return 0;
   if (bytes > DATA_TRANSFER_PACKETS * DATA_PACKET_BYTES) bytes = DATA_TRANSFER_PACKETS * DATA_PACKET_BYTES;
   if (bytes > DATA_RING_BYTES - path->send) bytes = DATA_RING_BYTES - path->send;
   transfer->offset = path->send;
@@ -94,6 +94,7 @@ int data_path_next(struct DataPath* path, struct DataTransfer* transfer) {
   path->transfer_bytes = bytes;
   path->transfer_packets = transfer->packets;
   path->in_flight = 1;
+  path->idle_marker_done = 0;
   return 1;
 }
 
@@ -125,14 +126,50 @@ void data_path_taken(struct DataPath* path, uint8_t packets_left) {
   path->in_flight = 0;
 }
 
+int data_path_may_grant(uint64_t granted, uint64_t received, uint64_t taken) {
+  return granted < received / DATA_BLOCK_BYTES + DATA_BLOCKS_IN_FLIGHT &&
+         (granted + 1u) * DATA_BLOCK_BYTES + DATA_RECEIVE_TRAILER_BYTES - taken <= DATA_RING_BYTES;
+}
+
 uint8_t data_packets_left(uint8_t offered, uint32_t tx_control_at_offer, uint32_t tx_control_now) {
   const uint32_t sent = ((tx_control_now >> SEQUENCE_SHIFT) - (tx_control_at_offer >> SEQUENCE_SHIFT)) & SEQUENCE_MASK;
   return sent >= offered ? 0u : (uint8_t)(offered - sent);
 }
 
+int data_block_marks_overflow(uint32_t user_field) { return (user_field & DATA_OVERFLOW_MARK) != 0; }
+
+uint8_t data_block_fault(uint32_t user_field) {
+  if ((user_field & DATA_MEMORY_CHECK_MARK) != 0) return DATA_FAULT_MEMORY_CHECK;
+  if (data_block_marks_overflow(user_field)) return DATA_FAULT_FPGA_OVERFLOW;
+  return DATA_FAULT_NONE;
+}
+
 void data_path_stop(struct DataPath* path) {
   path->stopped = 1;
   path->paused = 0;
+  if (path->end_marker == kEndMarkerNone) path->end_marker = kEndMarkerDue;
+}
+
+int data_path_end_marker_now(struct DataPath* path) {
+  if (!path->stopped || path->in_flight || path->end_marker != kEndMarkerDue) return 0;
+  path->end_marker = kEndMarkerSent;
+  return 1;
+}
+
+int data_path_end_marker_in_flight(const struct DataPath* path) { return path->end_marker == kEndMarkerSent; }
+
+int data_path_idle_marker_now(struct DataPath* path) {
+  if (path->stopped || path->fault != DATA_FAULT_NONE || path->in_flight || path->pending != 0) return 0;
+  if (path->end_marker != kEndMarkerNone || path->idle_marker_done) return 0;
+  path->end_marker = kEndMarkerSent;
+  path->idle_marker_done = 1;
+  return 1;
+}
+
+int data_path_end_marker_done(struct DataPath* path) {
+  if (path->end_marker != kEndMarkerSent) return 0;
+  path->end_marker = kEndMarkerNone;
+  return 1;
 }
 
 void data_path_link(struct DataPath* path, int usb3_configured) {
@@ -144,24 +181,3 @@ void data_path_halt(struct DataPath* path) {
   path->halt_position = path->taken;
 }
 
-int data_path_late_block(struct DataPath* path, uint32_t now_ms, struct DataRx* rx) {
-  int accepted;
-  if (!path->repeat_waiting || path->stopped || path->fault != DATA_FAULT_NONE) return DATA_LATE_NONE;
-  if (path->block != 1) return DATA_LATE_NONE;
-  if ((uint32_t)(now_ms - path->repeat_at_ms) < DATA_LATE_BLOCK_MS) return DATA_LATE_NONE;
-  accepted = data_path_block(path, 1, rx);
-  if (accepted == 1) blackbox_log(DATA_BLACKBOX_LATE_BLOCK, (uint32_t)path->received);
-  return accepted;
-}
-
-int data_path_repeat(struct DataPath* path, uint32_t now_ms) {
-  if (path->stopped || path->fault != DATA_FAULT_NONE) return 0;
-  if (++path->repeats > DATA_REPEATS_IN_A_ROW) {
-    set_fault(path, DATA_FAULT_RECEIVE);
-    return 0;
-  }
-  path->repeat_waiting = 1;
-  path->repeat_at_ms = now_ms;
-  if (path->block == 1) path->paused = 1;
-  return 1;
-}

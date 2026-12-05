@@ -119,8 +119,38 @@ def backend():
     return libusb_package.get_libusb1_backend()
 
 
+ANALYZER_STRINGS = (("WCH", None), ("FNIRSI", "DLA-16 Plus (open firmware)"), ("", ""))
+
+
+def is_analyzer(strings):
+    maker, product = strings
+    return any(maker == known_maker and (known_product is None or product == known_product)
+               for known_maker, known_product in ANALYZER_STRINGS)
+
+
+def usb_strings(device):
+    try:
+        return (usb.util.get_string(device, device.iManufacturer) if device.iManufacturer else "",
+                usb.util.get_string(device, device.iProduct) if device.iProduct else "")
+    except (usb.core.USBError, NotImplementedError, ValueError):
+        return None
+
+
+def choose_analyzer(found):
+    analyzers = [device for device, strings in found if strings is not None and is_analyzer(strings)]
+    if len(analyzers) > 1:
+        raise FlashError(f"several DLA-16 analyzers connected ({len(analyzers)}): unplug all but one, then try again.")
+    if analyzers:
+        return analyzers[0]
+    unreadable = [device for device, strings in found if strings is None]
+    return unreadable[0] if unreadable else None
+
+
 def find(vid, pid):
-    return usb.core.find(idVendor=vid, idProduct=pid, backend=backend())
+    if (vid, pid) != (DLA_VID, DLA_PID):
+        return usb.core.find(idVendor=vid, idProduct=pid, backend=backend())
+    devices = list(usb.core.find(find_all=True, idVendor=vid, idProduct=pid, backend=backend()))
+    return choose_analyzer([(device, usb_strings(device)) for device in devices])
 
 
 def access_advice(vid, pid):
@@ -153,17 +183,22 @@ def driver_switched(error):
 class Dla:
     def __init__(self):
         self.device = None
+        self.pace_s = PACE_S
 
     def open(self, wait_s=OPEN_WAIT_S):
         deadline = time.monotonic() + wait_s
         while True:
             device = find(DLA_VID, DLA_PID)
             if device is not None:
-                break
-            if time.monotonic() >= deadline:
+                try:
+                    claim(device, DLA_VID, DLA_PID)
+                    break
+                except CannotOpen:
+                    if time.monotonic() >= deadline:
+                        raise
+            elif time.monotonic() >= deadline:
                 raise FlashError(f"no DLA-16 found on USB ({DLA_VID:04x}:{DLA_PID:04x}). Is it plugged in?")
             time.sleep(0.2)
-        claim(device, DLA_VID, DLA_PID)
         self.device = device
 
     def close(self):
@@ -212,9 +247,11 @@ class Dla:
 
     def exchange(self, packet, what, timeout_ms=REPLY_TIMEOUT_MS, pad=True):
         self.write(packet.ljust(PACKET, b"\0") if pad else packet, what)
-        time.sleep(PACE_S)
+        if self.pace_s:
+            time.sleep(self.pace_s)
         reply = self.read(timeout_ms)
-        time.sleep(PACE_S)
+        if self.pace_s:
+            time.sleep(self.pace_s)
         return reply
 
 
@@ -726,6 +763,8 @@ def write_fpga_image(dla, image, wire_name, force, rewrite, command):
         print(f"FPGA image already in analyzer (CRC {file_crc:08x}); nothing written (--rewrite writes it again).")
         return False
     print(f"Writing FPGA image, {grouped(size)} bytes ...")
+    paced = dla.pace_s
+    dla.pace_s = 0.0
     try:
         for attempt in range(1, FPGA_ATTEMPTS + 1):
             reported = False
@@ -756,6 +795,8 @@ def write_fpga_image(dla, image, wire_name, force, rewrite, command):
         raise FlashError("FPGA image: analyzer refused start; nothing written") from None
     except FlashError as error:
         raise fpga_failure(dla, image, before_crc, str(error), command) from error
+    finally:
+        dla.pace_s = paced
     print(f"FPGA image written and verified ({grouped(size)} bytes, CRC {file_crc:08x}). "
           "Unplug analyzer and plug it in again to load it.")
     return True

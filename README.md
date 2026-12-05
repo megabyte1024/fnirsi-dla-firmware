@@ -4,6 +4,8 @@
 
 Firmware:
 
+- Captures at up to 1 GS/s on all 16 inputs.
+- Fast boot, capture start and stop.
 - More stable work: long, fast captures complete more often than with FNIRSI firmware.
 
 Bootloader:
@@ -12,6 +14,12 @@ Bootloader:
   replaced.
 - FNIRSI firmware can be installed again at any time.
 
+## Host software
+
+All features of this firmware work only with [bitoscope](https://github.com/megabyte1024/bitoscope) and its DLA driver
+[bitoscope-fnirsi-dla](https://github.com/megabyte1024/bitoscope-fnirsi-dla). FNIRSI's PC program has never been tried
+with this firmware.
+
 ## Limits
 
 - Streaming only. The buffered mode is not supported.
@@ -19,16 +27,19 @@ Bootloader:
 
 ## Compatibility
 
-FNIRSI firmware file holds MCU firmware and FPGA firmware. Project firmware is MCU firmware only; it works with FNIRSI
-FPGA firmware.
+FNIRSI firmware file holds MCU firmware and FPGA firmware. Project firmware has both too: MCU firmware
+(`build/dla16_firmware.bin`) and FPGA firmware (`build-fpga/dla16_fpga.bin`, see `fpga/README.md`). Install MCU firmware
+and FPGA firmware of one kind together: project MCU firmware 0.43 and later captures only with project FPGA firmware
+(bitoscope says so and does not start), and FNIRSI MCU firmware does not work with project FPGA firmware. Project MCU
+firmware 0.42 and older also captures with FNIRSI FPGA firmware.
 
 Files that script `dla16_flash.py` writes through each bootloader:
 
 | File | FNIRSI bootloader | Project bootloader |
 |---|---|---|
 | FNIRSI firmware file (`DLA32_V1.1_26052116.bin`) | works | works |
-| Combined firmware file: project MCU firmware and FNIRSI FPGA firmware (made with script `dla16_pack.py`) | **never tested**; if it fails, repair needs case open (see "Optional: project bootloader with case open") | works |
-| Project firmware (`build/dla16_firmware.bin`, MCU firmware only) | refused: FNIRSI bootloader installs MCU firmware only when FPGA firmware comes with it | works |
+| Combined firmware file: project MCU firmware and FNIRSI FPGA firmware (made with script `dla16_pack.py`; captures only with project MCU firmware 0.42 and older, installer works with any) | **never tested**; if it fails, repair needs case open (see "Optional: project bootloader with case open") | works |
+| Project MCU firmware alone (`build/dla16_firmware.bin`) | refused: FNIRSI bootloader installs MCU firmware only when FPGA firmware comes with it | works |
 | FNIRSI MCU firmware alone (separate file, taken out of FNIRSI firmware file with script `dla16_pack.py`) | refused | works |
 | FPGA firmware alone | refused | works |
 | FNIRSI firmware file of DLA-32 Plus | refused | refused by `full` and `fpga`; `mcu` takes only its MCU firmware, which is the same as in DLA-16 Plus file |
@@ -170,30 +181,26 @@ With project bootloader:
 
 ```
 python tools/dla16_flash.py mcu build/dla16_firmware.bin
+python tools/dla16_flash.py fpga build-fpga/dla16_fpga.bin
 ```
 
-The update takes about 10 seconds.
+MCU firmware takes about 10 seconds, FPGA firmware a few minutes. At the end, unplug the analyzer and plug it in again: the FPGA loads its firmware only at power-up.
 
-With FNIRSI bootloader, project firmware is first packed with FNIRSI FPGA firmware into combined firmware file,
-then installed with `full` (**never tested**, see "Before you start"):
-
-```
-python tools/dla16_pack.py pack --mcu build/dla16_firmware.bin --vendor DLA32_V1.1_26052116.bin -o combined.bin
-python tools/dla16_flash.py full combined.bin
-```
-
-This takes a few minutes. At the end, unplug the analyzer and plug it in again.
+With FNIRSI bootloader, install project bootloader first (see "Install project bootloader without opening the case"):
+FNIRSI bootloader installs MCU firmware only together with FPGA firmware, and project firmware has never been tried
+through it.
 
 ### Back to FNIRSI firmware
 
 With project bootloader:
 
 ```
-python tools/dla16_flash.py mcu DLA32_V1.1_26052116.bin
+python tools/dla16_flash.py full DLA32_V1.1_26052116.bin
 ```
 
-The script installs MCU firmware from FNIRSI firmware file; FPGA firmware on the analyzer stays as it is. FNIRSI
-firmware then runs as before; the bootloader stays, and `mcu` installs project firmware again at any time.
+The script installs MCU firmware and FPGA firmware from FNIRSI firmware file (FNIRSI MCU firmware does not work with
+project FPGA firmware). At the end, unplug the analyzer and plug it in again. FNIRSI firmware then runs as before; the
+bootloader stays, and project firmware can be installed again at any time.
 
 With FNIRSI bootloader:
 
@@ -217,8 +224,9 @@ MCU firmware, then FPGA firmware.
 - With FNIRSI bootloader, both parts are written in one go. FPGA firmware cannot be read back there, so the script
   cannot check it.
 - With an older build of project bootloader, the script says so and writes nothing.
-- FPGA firmware of FNIRSI firmware file for this model is written without questions; the one of DLA-32 Plus is
-  refused. Any other FPGA firmware is refused unless you add `--force`.
+- FPGA firmware of FNIRSI firmware file for this model and project FPGA firmware (built by `fpga/build.py`, which
+  marks it) are written without questions; the one of DLA-32 Plus is refused. Any other FPGA firmware is refused
+  unless you add `--force`.
 - At the end, unplug the analyzer and plug it in again: the FPGA loads its firmware only at power-up.
 - If the transfer stops half way, the script says that FPGA firmware is incomplete. Do not unplug the analyzer then: it
   cannot capture until you run the command again. If the script says that the analyzer does not answer, unplug it,
@@ -237,8 +245,9 @@ firmware file, or a file with FPGA firmware alone.
 - The script checks FPGA firmware after writing it. If the analyzer holds it already, nothing is written; `--rewrite`
   writes it anyway.
 - With an older build of project bootloader, the script says so and writes nothing.
-- FPGA firmware of FNIRSI firmware file for this model is written without questions; the one of DLA-32 Plus is
-  refused. Any other FPGA firmware is refused unless you add `--force`.
+- FPGA firmware of FNIRSI firmware file for this model and project FPGA firmware (built by `fpga/build.py`, which
+  marks it) are written without questions; the one of DLA-32 Plus is refused. Any other FPGA firmware is refused
+  unless you add `--force`.
 - At the end, unplug the analyzer and plug it in again: the FPGA loads its firmware only at power-up.
 - If the transfer stops half way, the script says that FPGA firmware is incomplete. Do not unplug the analyzer then: it
   cannot capture until you run the command again. If the script says that the analyzer does not answer, unplug it,
@@ -373,13 +382,17 @@ bootloader with the case open (see "Optional: project bootloader with case open"
 ## Repository layout
 
 - `mcu/`: MCU firmware, bootloader and bootloader installer (C for the CH569; built by the root `CMakeLists.txt`).
-- `fpga/`: FPGA design for the analyzer's Pango PGL22G (not written yet; see `fpga/README.md`).
+- `fpga/`: FPGA design for the analyzer's Pango PGL22G (see `fpga/README.md`).
 - `tools/`: install scripts `dla16_flash.py` and `dla16_pack.py`.
 - `cmake/`: toolchain file and build job limit.
-- `third_party/`: the two USB libraries (git submodules) and the patch the build applies to one of them.
+- `third_party/`: the two USB libraries (git submodules), the patch the build applies to one of them and the
+  third-party licence texts (`third_party/licenses/`).
 
 ## Licence
 
 The firmware, the bootloader and the scripts are MIT licensed (`LICENSE`). The libraries in `third_party/`
 (`wch-ch56x-lib` and `wch-ch56x-bsp`, from the HydraUSB3 project) keep their Apache-2.0 licence (see `third_party/README.md`).
-Binaries are distributed with the licence texts of both libraries and with `third_party/README.md`.
+The MCU firmware also contains `memcpy` from newlib, the C library of the RISC-V toolchain, under newlib's BSD-style
+licences.
+Binaries are distributed with the licence texts of both libraries and of newlib (`third_party/licenses/`) and with
+`third_party/README.md`.

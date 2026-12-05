@@ -33,6 +33,8 @@ KNOWN_FPGA = {
     0x628C4E07: (32, "FPGA_DLA32_V1.0.4_260519.bin"),
 }
 
+FPGA_IMAGE_MARK = b"megabyte DLA16 FPGA"
+FPGA_IMAGE_CHANNELS = 16
 
 class PackError(Exception):
     pass
@@ -53,7 +55,9 @@ def crc32(data):
 
 def model_of(fpga_image):
     known = KNOWN_FPGA.get(crc32(fpga_image))
-    return known[0] if known else None
+    if known:
+        return known[0]
+    return FPGA_IMAGE_CHANNELS if FPGA_IMAGE_MARK in fpga_image else None
 
 
 def parse_container(blob):

@@ -7,9 +7,11 @@
 
 #include <stdint.h>
 
+#ifndef CH569_REG8
 #define CH569_REG8(address) (*(volatile uint8_t*)(address))
 #define CH569_REG16(address) (*(volatile uint16_t*)(address))
 #define CH569_REG32(address) (*(volatile uint32_t*)(address))
+#endif
 
 #define R8_SAFE_ACCESS_SIG CH569_REG8(0x40001000u)
 #define R8_WDOG_COUNT CH569_REG8(0x40001003u)

@@ -24,7 +24,7 @@
 #define RX_SEQUENCE_MASK 0x0Fu
 #define RX_TOGGLE 0x10u
 
-static alignas(16) uint8_t ring[DATA_RING_BYTES] __attribute__((section(".dmadata")));
+static alignas(16) uint8_t ring[DATA_RING_STORAGE_BYTES] __attribute__((section(".dmadata")));
 
 static struct DataPath path;
 static uint8_t running;
@@ -42,11 +42,12 @@ static uint16_t last_length1;
 static uint8_t pb22;
 static uint32_t transfers;
 static uint32_t partial_takes;
-static uint32_t repeats_dropped;
-static uint8_t streamed_window;
+static uint64_t blocks_granted;
 static uint8_t fast_ready;
 static uint32_t fast_address;
 static uint8_t fault_logged;
+static uint32_t last_data_ms;
+static uint32_t transfers_seen;
 
 uint8_t* data_link_ring(void) { return ring; }
 
@@ -60,6 +61,14 @@ static void set_pb22(uint8_t level) {
 static void reset_receive_sequence(void) {
   if ((R8_HSPI_RX_SC & RX_TOGGLE) != 0) R8_HSPI_RX_SC = RX_TOGGLE;
   R8_HSPI_RX_SC = 0;
+}
+
+static void grant_blocks(void) {
+  if (!running || path.stopped || path.fault != DATA_FAULT_NONE) return;
+  while (data_path_may_grant(blocks_granted, path.received, path.taken)) {
+    ++blocks_granted;
+    fpga_link_toggle_pb23();
+  }
 }
 
 static void plan_fast(void) {
@@ -95,6 +104,7 @@ void data_link_fast_taken(void) {
   data_path_link(&path, usb3_configured());
   if (data_path_resume(&path)) ++resumes;
   set_pb22(path.paused);
+  grant_blocks();
 }
 
 static void advance(void) {
@@ -108,19 +118,35 @@ static void advance(void) {
   if (data_path_resume(&path)) ++resumes;
   offer_next();
   set_pb22(path.paused);
+  grant_blocks();
+}
+
+static void send_end_marker_if_due(void) {
+  if (data_path_end_marker_now(&path)) usb3_sample_send(ring, 1, 0);
 }
 
 static void sample_done(uint8_t packets_left) {
+  if (data_path_end_marker_in_flight(&path)) {
+    if (packets_left != 0) {
+      usb3_sample_send(ring, 1, 0);
+    } else {
+      data_path_end_marker_done(&path);
+      offer_next();
+      advance();
+    }
+    return;
+  }
   if (packets_left != 0) ++partial_takes;
   data_path_taken(&path, packets_left);
   offer_next();
   advance();
+  send_end_marker_if_due();
 }
 
 static uint32_t address_of(uint32_t offset) { return (uint32_t)(uintptr_t)ring + offset; }
 
 void data_link_start(void) {
-  streamed_window = 0;
+  blocks_granted = DATA_BLOCKS_GRANTED_AT_START;
   fast_ready = 0;
   uint32_t rx0;
   uint32_t rx1;
@@ -131,6 +157,8 @@ void data_link_start(void) {
   R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE | FLAG_FIFO_OVERFLOW;
   last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
   started_ms = clock_now_ms();
+  last_data_ms = started_ms;
+  transfers_seen = 0;
   blocks = 0;
   status_errors = 0;
   fifo_overflows = 0;
@@ -140,7 +168,6 @@ void data_link_start(void) {
   first_bad_status = 0;
   transfers = 0;
   partial_takes = 0;
-  repeats_dropped = 0;
   fault_logged = 0;
   usb3_sample_reset(sample_done);
   pb22 = 1;
@@ -157,50 +184,41 @@ static void receive(void) {
   ++blocks;
   last_length0 = R16_HSPI_RX_LEN0;
   last_length1 = R16_HSPI_RX_LEN1;
-  if ((status & STATUS_ERRORS) == STATUS_SEQUENCE_MISMATCH && sequence == last_sequence &&
-      data_path_repeat(&path, clock_now_ms())) {
-    const uint8_t toggle = (uint8_t)(R8_HSPI_RX_SC & RX_TOGGLE);
-    const uint8_t wanted = path.block != 0 ? RX_TOGGLE : 0u;
-    set_pb22(path.paused);
-    R8_HSPI_RX_SC = (uint8_t)((toggle != wanted ? RX_TOGGLE : 0u) | last_sequence);
-    ++repeats_dropped;
-    return;
-  }
-  if (sequence != (uint8_t)((last_sequence + 1u) & RX_SEQUENCE_MASK)) ++sequence_mismatches;
+  const int jumped = sequence != (uint8_t)((last_sequence + 1u) & RX_SEQUENCE_MASK);
+  if (jumped) ++sequence_mismatches;
   last_sequence = sequence;
   if ((status & STATUS_ERRORS) != 0) {
     ++status_errors;
     if (first_bad_status == 0) first_bad_status = status;
   }
-  if (path.block == 1) streamed_window = !pb22;
-  {
-    const int result = data_path_block(&path, (status & STATUS_ERRORS) == 0, &rx);
-    if (result == 0) {
-      if (path.block == 1 && !path.paused) {
-        R32_HSPI_RX_ADDR0 = address_of((path.window + DATA_WINDOW_BYTES) % DATA_RING_BYTES);
-      }
-      return;
-    }
-    if (result != 1) streamed_window = 0;
+  if (jumped && (status & STATUS_ERRORS) == 0) {
+    data_path_fault(&path, DATA_FAULT_LOST_BLOCK);
+    return;
   }
-  if (streamed_window) {
+  const uint32_t user_field = path.block == 0 ? R32_HSPI_UDF0 : R32_HSPI_UDF1;
+  const uint8_t marked_fault = (status & STATUS_ERRORS) == 0 ? data_block_fault(user_field) : DATA_FAULT_NONE;
+  if (marked_fault != DATA_FAULT_NONE) {
+    data_path_fault(&path, marked_fault);
+    return;
+  }
+  const int result = data_path_block(&path, (status & STATUS_ERRORS) == 0, &rx);
+  if (result == 1) {
+    R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
+  } else if (result == DATA_RX_RESTART) {
+    R32_HSPI_RX_ADDR0 = address_of(rx.offset0);
     R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
     reset_receive_sequence();
     last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
-    return;
-  }
-  R32_HSPI_RX_ADDR0 = address_of(rx.offset0);
-  R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
-  reset_receive_sequence();
-  last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
-  if (data_path_resume(&path)) {
-    ++resumes;
-    set_pb22(path.paused);
+  } else if (path.block == 1) {
+    R32_HSPI_RX_ADDR0 = address_of((path.window + DATA_WINDOW_BYTES) % DATA_RING_BYTES);
   }
 }
 
 void data_link_interrupt(void) {
-  if ((R8_HSPI_INT_FLAG & FLAG_TRANSMIT_DONE) != 0) R8_HSPI_INT_FLAG = FLAG_TRANSMIT_DONE;
+  if ((R8_HSPI_INT_FLAG & FLAG_TRANSMIT_DONE) != 0) {
+    R8_HSPI_INT_FLAG = FLAG_TRANSMIT_DONE;
+    fpga_link_note_transmit_done();
+  }
   if (!running) {
     R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE | FLAG_FIFO_OVERFLOW;
     return;
@@ -227,7 +245,7 @@ void data_link_status(uint8_t* bytes) {
   put32(bytes + 8, (uint32_t)path.taken);
   put32(bytes + 12, blocks);
   put32(bytes + 16, status_errors);
-  put32(bytes + 20, repeats_dropped);
+  put32(bytes + 20, sequence_mismatches);
   put32(bytes + 24, partial_takes);
   put32(bytes + 28, pauses);
   put32(bytes + 32, resumes);
@@ -247,7 +265,7 @@ void data_link_status(uint8_t* bytes) {
   bytes[58] = R8_HSPI_INT_FLAG;
   bytes[59] = R8_HSPI_RTX_STATUS;
 }
-
+
 void data_link_fault_no_usb3(void) {
   uint32_t rx0;
   uint32_t rx1;
@@ -257,37 +275,36 @@ void data_link_fault_no_usb3(void) {
 }
 
 void data_link_stop(void) {
-  if (!running) return;
+  if (!running) {
+    usb3_sample_send(ring, 1, 0);
+    return;
+  }
   data_path_stop(&path);
   set_pb22(path.paused);
+  send_end_marker_if_due();
 }
-
+
 void data_link_halt(void) {
   if (running) data_path_halt(&path);
 }
-
+
 void data_link_stream_state(struct AppStreamState* state) {
   state->halts = path.halts;
   state->halt_position = path.halt_position;
   state->fault = path.fault;
   state->fault_at = path.fault_at;
 }
-
+
 uint32_t data_link_transfers(void) { return transfers; }
 
 void data_link_poll(uint32_t now_ms) {
-  struct DataRx rx;
-  int late;
   if (!running) return;
-  late = data_path_late_block(&path, now_ms, &rx);
-  if (late == DATA_LATE_NONE) return;
-  if (late == 1) {
-    R32_HSPI_RX_ADDR0 = address_of(rx.offset0);
-    R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
-    reset_receive_sequence();
-    last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
+  if (transfers != transfers_seen) {
+    transfers_seen = transfers;
+    last_data_ms = now_ms;
+  } else if ((uint32_t)(now_ms - last_data_ms) >= DATA_IDLE_MARKER_MS && data_path_idle_marker_now(&path)) {
+    usb3_sample_send(ring, 1, 0);
   }
-  advance();
 }
-
+
 int data_link_streaming(void) { return running && !path.stopped && path.fault == DATA_FAULT_NONE; }

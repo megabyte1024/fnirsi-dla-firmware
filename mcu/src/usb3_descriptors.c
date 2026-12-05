@@ -38,10 +38,20 @@ const uint8_t usb3_bos_descriptor[USB3_BOS_DESCRIPTOR_BYTES] = {
 };
 
 static const uint8_t kLanguages[] = {0x04, 0x03, 0x09, 0x04};
-static const uint8_t kManufacturer[] = {0x08, 0x03, 'W', 0, 'C', 0, 'H', 0};
-static const uint8_t kProduct[] = {0x26, 0x03, 'W', 0, 'C', 0, 'H', 0, ' ', 0, 'U', 0, 'S', 0, 'B', 0, '3', 0, '.', 0,
-                                   '0', 0, ' ', 0, 'D', 0, 'E', 0, 'V', 0, 'I', 0, 'C', 0, 'E', 0, ' ', 0};
-static const uint8_t kSerial[] = {0x16, 0x03, '0', 0, '1', 0, '2', 0, '3', 0, '4', 0,
-                                  '5', 0, '6', 0, '7', 0, '8', 0, '9', 0};
+static const uint8_t kManufacturer[] = {0x0E, 0x03, 'F', 0, 'N', 0, 'I', 0, 'R', 0, 'S', 0, 'I', 0};
+static const uint8_t kProduct[] = {0x38, 0x03, 'D', 0, 'L', 0, 'A', 0, '-', 0, '1', 0, '6', 0, ' ', 0, 'P', 0, 'l',
+                                   0, 'u', 0, 's', 0, ' ', 0, '(', 0, 'o', 0, 'p', 0, 'e', 0, 'n', 0, ' ', 0, 'f', 0,
+                                   'i', 0, 'r', 0, 'm', 0, 'w', 0, 'a', 0, 'r', 0, 'e', 0, ')', 0};
+static uint8_t serial[2u + 4u * USB3_CHIP_ID_BYTES] = {2u + 4u * USB3_CHIP_ID_BYTES, 0x03, '0', 0, '0', 0, '0', 0,
+                                                        '0', 0, '0', 0, '0', 0, '0', 0, '0', 0, '0', 0, '0', 0, '0', 0,
+                                                        '0', 0};
 
-const uint8_t* const usb3_string_descriptors[USB3_STRING_DESCRIPTORS] = {kLanguages, kManufacturer, kProduct, kSerial};
+void usb3_set_chip_id(const uint8_t chip_id[USB3_CHIP_ID_BYTES]) {
+  static const char kHex[] = "0123456789ABCDEF";
+  for (uint32_t i = 0; i < USB3_CHIP_ID_BYTES; ++i) {
+    serial[2u + 4u * i] = (uint8_t)kHex[chip_id[i] >> 4];
+    serial[4u + 4u * i] = (uint8_t)kHex[chip_id[i] & 0x0Fu];
+  }
+}
+
+const uint8_t* const usb3_string_descriptors[USB3_STRING_DESCRIPTORS] = {kLanguages, kManufacturer, kProduct, serial};

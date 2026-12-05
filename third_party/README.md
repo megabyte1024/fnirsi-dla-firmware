@@ -18,3 +18,15 @@ TODO). Without an application override both do nothing, as before.
 The firmware uses the USB 3 device stack of `wch-ch56x-lib` for its USB 3 link, and from `wch-ch56x-bsp` only the
 register definitions (`drv/CH56xSFR.h`) and `rvmsis/core_riscv.h`. The support package sources of `wch-ch56x-bsp` are
 not used.
+
+The firmware also contains `memcpy` from newlib, the C library that comes with the RISC-V toolchain (xPack GNU RISC-V
+Embedded GCC 15.2.0, newlib 4.5.0.20241231). newlib's code is under several BSD-style licences, all collected in its
+`COPYING.NEWLIB`.
+
+Licence texts, copied unchanged, in `licenses/`:
+
+| File | Licence of |
+|---|---|
+| `wch-ch56x-lib-LICENSE` | `wch-ch56x-lib` (Apache-2.0), from `wch-ch56x-lib/LICENSE` |
+| `wch-ch56x-bsp-LICENSE` | `wch-ch56x-bsp` (Apache-2.0), from `wch-ch56x-bsp/LICENSE` |
+| `newlib-COPYING.NEWLIB` | newlib, from the toolchain's `distro-info/licenses/newlib-4.5.0.20241231/COPYING.NEWLIB` |

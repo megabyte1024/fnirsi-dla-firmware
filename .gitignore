@@ -3,3 +3,4 @@ __pycache__/
 build-host/
 build-logs/
 /dist/
+build-fpga/

@@ -77,15 +77,25 @@ static void fpga_pulse_pb23(void) {
 
 static int queued_write(uint16_t reg, uint16_t value) {
   const int result = fpga_link_write(reg, value);
-  if (result != 0) log_register("fpga w ", reg, value, result);
+  if (result != 0) {
+    log_register("fpga w ", reg, value, result);
+    blackbox_log(0x44, ((uint32_t)reg << 16) | value);
+  }
   return result;
+}
+
+static int queued_read(uint16_t reg, uint16_t* value) {
+  struct FpgaLinkReply answer = {0, 0, 0, 0};
+  if (fpga_link_read(reg, &answer) != kFpgaLinkOk) return -1;
+  *value = (uint16_t)answer.word;
+  return 0;
 }
 
 static void start_data(void) { data_link_start(); }
 
 static struct FpgaQueue fpga_queue;
 static struct FpgaRunner fpga_runner;
-static const struct FpgaPort fpga_port = {queued_write, fpga_link_set_pb23, clock_now_ms, start_data};
+static const struct FpgaPort fpga_port = {queued_write, queued_read, clock_now_ms, start_data, data_link_stop};
 
 static struct AppHardware hardware = {
     .boot_selection = settings_boot_selection,
@@ -148,6 +158,7 @@ static uint16_t usb3_test(const uint8_t* command, uint16_t length, uint8_t* repl
     const uint8_t level = length > 3 ? command[3] : 0u;
     if (mode == kTestModePb24) {
       fpga_link_set_pb24(level);
+      app_forget_threshold(&state);
     } else {
       fpga_link_set_hspi_enable(level);
     }
