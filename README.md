@@ -90,6 +90,8 @@ Common to every platform:
 
 ## How to compile
 
+### MCU firmware
+
 The compiler is the [xPack GNU RISC-V Embedded GCC](https://xpack-dev-tools.github.io/riscv-none-elf-gcc-xpack/).
 Unpack it in any folder and add its `bin` folder to your `PATH`. Instead of `PATH`, the folder can also be named
 in the first `cmake` command: add `-Dxpack_bin=<its bin folder>`, in PowerShell in quotes: `"-Dxpack_bin=<its bin folder>"`.
@@ -128,13 +130,32 @@ In an existing clone run only `git submodule update --init`. Do not add `--recur
 `git submodule update`): it also fetches test repositories of the libraries, which the build does not need, and one of
 them can only be fetched over SSH with GitHub key.
 
-### Result
+#### Result
 
 The build makes the three files to install:
 
 - `build/dla16_boot.bin`: project bootloader;
 - `build/dla16_firmware.bin`: project firmware (MCU firmware);
 - `build/dla16_installer.bin`: the bootloader installer (see "Install project bootloader without opening the case").
+
+### FPGA firmware
+
+FPGA firmware is built apart from MCU firmware, on Windows only, with Pango Design Suite (PDS) 2022.2-SP3 and its
+licence from Pango. From the repository folder:
+
+```
+python fpga/build.py
+```
+
+The script looks for PDS in `C:\pango\PDS_2022.2-SP3\bin`; give another folder with `--pds-bin <folder>` or the
+environment variable `PDS_BIN`. It tries placement seeds, at most one PDS process per physical CPU core (`--jobs N` for
+fewer), and takes the first that meets timing. If no seed meets timing, the script says so and writes no image.
+
+#### Result
+
+The build makes the file to install:
+
+- `build-fpga/dla16_fpga.bin`: FPGA firmware (see "Project firmware").
 
 ## Install
 
