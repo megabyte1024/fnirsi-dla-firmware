@@ -7,6 +7,8 @@ Firmware:
 - Captures at up to 1 GS/s on all 16 inputs.
 - Fast boot, capture start and stop.
 - More stable work: long, fast captures complete more often than with FNIRSI firmware.
+- Each analyzer reports a USB serial number of its own, made from its chip's unique ID (FNIRSI firmware reports
+  0123456789 on every analyzer).
 
 Bootloader:
 
@@ -24,6 +26,15 @@ with this firmware.
 
 - Streaming only. The buffered mode is not supported.
 - USB 3 only.
+- PWM signal generator outputs are exact only with a high part of at least 20 ns and a low part of at least 25 ns:
+
+  ```
+     high part           high part
+   +-----------+       +-----------+
+   |           |       |           |
+  -+           +-------+           +-------
+                low part            low part
+  ```
 
 ## Compatibility
 
@@ -148,7 +159,8 @@ Script `dla16_flash.py` needs the WinUSB driver, once for each of these devices:
 
 | When | Name in Device Manager | USB ID |
 |---|---|---|
-| firmware running | WCH USB3.0 DEVICE | 1A86 5537 |
+| project firmware running | DLA-16 Plus (open firmware) | 1A86 5537 |
+| FNIRSI firmware running | WCH USB3.0 DEVICE | 1A86 5537 |
 | bootloader running | WCH USB2.0 DEVICE | 1A86 5537 |
 | WCH's chip bootloader (SW4 bridged, bootloader install only) | USB CH372/CH375 | 4348 55E0 |
 
@@ -184,7 +196,8 @@ python tools/dla16_flash.py mcu build/dla16_firmware.bin
 python tools/dla16_flash.py fpga build-fpga/dla16_fpga.bin
 ```
 
-MCU firmware takes about 10 seconds, FPGA firmware a few minutes. At the end, unplug the analyzer and plug it in again: the FPGA loads its firmware only at power-up.
+MCU firmware takes about 10 seconds, FPGA firmware a few minutes. At the end, unplug the analyzer and plug it in
+again: the FPGA loads its firmware only at power-up.
 
 With FNIRSI bootloader, install project bootloader first (see "Install project bootloader without opening the case"):
 FNIRSI bootloader installs MCU firmware only together with FPGA firmware, and project firmware has never been tried
