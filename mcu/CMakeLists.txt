@@ -59,7 +59,7 @@ add_custom_command(OUTPUT ${installer_image_source}
                    VERBATIM)
 add_firmware_image(dla16_installer ${CMAKE_CURRENT_SOURCE_DIR}/link/dla16_app.ld
                    src/start.S src/installer_main.c src/installer.c src/system.c src/flash.c src/settings.c
-                   src/fpga_link.c src/delay.c ${installer_image_source})
+                   src/fpga_link.c src/delay.c src/blackbox.c ${installer_image_source})
 target_include_directories(dla16_installer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 add_custom_command(TARGET dla16_installer POST_BUILD
                    COMMAND ${CMAKE_COMMAND} -DIMAGE=${CMAKE_BINARY_DIR}/dla16_installer.bin

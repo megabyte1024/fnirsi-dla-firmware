@@ -4,6 +4,7 @@
 
 #include "fpga_link.h"
 
+#include "blackbox.h"
 #include "ch569_regs.h"
 #include "delay.h"
 
@@ -28,6 +29,7 @@ enum : uint32_t {
   kQuietPollsBeforeSend = 2,
   kMostPollsBeforeSend = 20,
   kQuietPollUs = 1,
+  kCodeSentOnBusyLink = 0x45,
   kSendPollUs = 10,
   kReplyPolls = 100,
   kReplyPollMs = 1,
@@ -192,7 +194,11 @@ static void wait_for_quiet_link(void) {
   uint32_t quiet = 0;
   for (uint32_t poll = 1;; ++poll) {
     quiet = (R32_PA_PIN & (kPinFpgaRequests | kPinFpgaDataValid)) == 0 ? quiet + 1 : 0;
-    if (quiet >= kQuietPollsBeforeSend || poll >= kMostPollsBeforeSend) return;
+    if (quiet >= kQuietPollsBeforeSend) return;
+    if (poll >= kMostPollsBeforeSend) {
+      blackbox_log(kCodeSentOnBusyLink, poll);
+      return;
+    }
     delay_us(kQuietPollUs);
   }
 }
