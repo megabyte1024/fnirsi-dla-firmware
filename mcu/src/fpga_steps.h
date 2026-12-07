@@ -13,7 +13,7 @@
 #define FPGA_STEP_DATA_START 2u
 #define FPGA_STEP_DATA_STOP 3u
 #define FPGA_STEP_PAUSE 4u
-#define FPGA_DESIGN_ID 0x0001u
+#define FPGA_DESIGN_ID 0x0003u
 #define FPGA_STOP_REPEAT_MS 20u
 
 struct FpgaStep {

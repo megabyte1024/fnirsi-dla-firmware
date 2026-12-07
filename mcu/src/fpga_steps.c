@@ -203,8 +203,9 @@ int fpga_queue_pwm(struct FpgaQueue* queue, const uint8_t* payload, uint16_t len
   } else if (length >= PWM_START_BYTES && known_port) {
     const uint16_t* registers = kPwmRegisters[port - PWM_PORT_FIRST];
     const uint32_t period = fpga_pwm_period_ticks(little_endian32(payload + 1));
-    count = add_pair(steps, count, &registers[0], period);
-    count = add_pair(steps, count, &registers[2], pwm_duty_ticks(period, little_endian32(payload + 5)));
+    const uint32_t high = pwm_duty_ticks(period, little_endian32(payload + 5));
+    count = add_pair(steps, count, &registers[0], period - high);
+    count = add_pair(steps, count, &registers[2], high);
   }
   return push_all(queue, steps, count);
 }

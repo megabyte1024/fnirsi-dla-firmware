@@ -148,8 +148,8 @@ python fpga/build.py
 ```
 
 The script looks for PDS in `C:\pango\PDS_2022.2-SP3\bin`; give another folder with `--pds-bin <folder>` or the
-environment variable `PDS_BIN`. It tries placement seeds, at most one PDS process per physical CPU core (`--jobs N` for
-fewer), and takes the first that meets timing. If no seed meets timing, the script says so and writes no image.
+environment variable `PDS_BIN`. It runs at most one PDS process per physical CPU core (`--jobs N` for fewer). If the
+design does not meet timing, the script says so and writes no image.
 
 #### Result
 

@@ -85,7 +85,7 @@ module dla16_top (
   localparam [15:0] REG_ADC_STATE = 16'h00DA;
   localparam [15:0] REG_ADC_HIGHEST = 16'h00DB;
   localparam [15:0] REG_ADC_LOWEST = 16'h00DC;
-  localparam [15:0] DESIGN_ID = 16'h0001;
+  localparam [15:0] DESIGN_ID = 16'h0003;
   localparam [16:0] FLUSH_CLOCKS = 17'd125000;
   localparam [17:0] SHORT_BLOCK_CLOCKS = 18'd240000;
   localparam [15:0] REG_PWM_WRITES_RUNNING = 16'h00FE;
@@ -221,11 +221,13 @@ module dla16_top (
   reg  [1:0]              gathered_count = 2'd0;
   reg                     pack_enable = 1'b0;
   reg                     pack_short = 1'b0;
+  reg                     pack_lag = 1'b0;
   reg  [16:0]             flush_timer = 17'd0;
   reg                     packer_flush = 1'b0;
   reg  [17:0]             block_idle = 18'd0;
   reg  [1:0]              pack_sync = 2'b00;
   reg  [1:0]              pack_short_sync = 2'b00;
+  reg  [1:0]              pack_lag_sync = 2'b00;
   wire [31:0]             fifo_word;
   wire [14:0]             fifo_count;
   reg                     overflow_seen = 1'b0;
@@ -304,13 +306,21 @@ module dla16_top (
 
   genvar pwm_number;
   generate
-    for (pwm_number = 0; pwm_number < PWM_COUNT; pwm_number = pwm_number + 1) begin : pwm_channel
-      localparam integer WIDTH = pwm_number < 4 ? GENERATOR_PWM_BITS : THRESHOLD_PWM_BITS;
-      pwm_output #(.WIDTH(WIDTH)) u_pwm (
+    for (pwm_number = 0; pwm_number < 4; pwm_number = pwm_number + 1) begin : generator_channel
+      generator_output #(.WIDTH(GENERATOR_PWM_BITS)) u_generator (
           .clk(clk_200m),
-          .restart(pwm_number < 4 && test_pwm_restart_q),
-          .period(pwm_active[pwm_number*64 +: WIDTH]),
-          .high_ticks(pwm_active[pwm_number*64+32 +: WIDTH]),
+          .restart(test_pwm_restart_q),
+          .low_ticks(pwm_active[pwm_number*64 +: GENERATOR_PWM_BITS]),
+          .high_ticks(pwm_active[pwm_number*64+32 +: GENERATOR_PWM_BITS]),
+          .out(pwm_level[pwm_number])
+      );
+    end
+    for (pwm_number = 4; pwm_number < PWM_COUNT; pwm_number = pwm_number + 1) begin : pwm_channel
+      pwm_output #(.WIDTH(THRESHOLD_PWM_BITS)) u_pwm (
+          .clk(clk_200m),
+          .restart(1'b0),
+          .period(pwm_active[pwm_number*64 +: THRESHOLD_PWM_BITS]),
+          .high_ticks(pwm_active[pwm_number*64+32 +: THRESHOLD_PWM_BITS]),
           .out(pwm_level[pwm_number])
       );
     end
@@ -336,6 +346,7 @@ module dla16_top (
       .enable(capture_run_sync[2] && pack_sync[1]),
       .lanes_log2(lanes_log2),
       .short_form(pack_short_sync[1]),
+      .lag_mode(pack_lag_sync[1]),
       .step_bytes(step_bytes),
       .step_valid(step_valid),
       .flush(packer_flush),
@@ -400,6 +411,7 @@ module dla16_top (
     capture_run_sync <= {capture_run_sync[1:0], running && !test_pattern && fast_ready};
     pack_sync <= {pack_sync[0], pack_enable};
     pack_short_sync <= {pack_short_sync[0], pack_short};
+    pack_lag_sync <= {pack_lag_sync[0], pack_lag};
     packer_flush <= 1'b0;
     if (!capture_run_sync[2] || packed_line_valid) begin
       flush_timer <= 17'd0;
@@ -501,6 +513,7 @@ module dla16_top (
                           fifo_count >= block_data_words ? block_data_words[10:0] : fifo_count[10:0]),
       .stream_framed(stream_framed),
       .stream_short_form(pack_short),
+      .stream_lag_mode(pack_lag),
       .stream_word(test_pattern ? pattern : fifo_word),
       .stream_take(stream_take),
       .stream_block_sent(stream_block_sent),
@@ -574,7 +587,6 @@ module dla16_top (
       pwm_config_toggle <= !pwm_config_toggle;
     end
     if (write_strobe) begin
-      if (access_register == REG_LOOPBACK) loopback <= write_value;
       if (access_register == REG_ADC_ADDRESS) adc_address <= write_value[7:0];
       if (access_register == REG_LIGHT) light <= write_value[2:0];
       if (access_register == REG_DDR_COMMAND) begin
@@ -593,10 +605,10 @@ module dla16_top (
         pwm_write_last <= access_register;
       end
       if (access_register == REG_ARM && write_value[0]) armed <= 1'b1;
-      if (access_register == REG_TEST_PATTERN) test_pattern <= write_value[0];
       if (access_register == REG_PACK) begin
         pack_enable <= write_value[0];
         pack_short <= write_value[1];
+        pack_lag <= write_value[2];
       end
       if (access_register == REG_RATE) rate_code <= write_value[3:0];
       if (access_register == REG_CHANNEL_COUNT) begin
@@ -618,6 +630,7 @@ module dla16_top (
           armed <= 1'b0;
           pack_enable <= 1'b0;
           pack_short <= 1'b0;
+          pack_lag <= 1'b0;
         end else if (armed) begin
           running <= 1'b1;
           armed <= 1'b0;
@@ -638,18 +651,13 @@ module dla16_top (
       end
     end
     case (access_register)
-      REG_LOOPBACK: read_value <= loopback;
       REG_ADC_ADDRESS: read_value <= {8'd0, adc_address};
       REG_ADC_VALUE: read_value <= adc_value_sync2;
       REG_ADC_STATE: read_value <= adc_state_sync2;
       REG_ADC_HIGHEST: read_value <= adc_highest_sync2;
       REG_ADC_LOWEST: read_value <= adc_lowest_sync2;
-      REG_PACK: read_value <= {14'd0, pack_short, pack_enable};
+      REG_PACK: read_value <= {13'd0, pack_lag, pack_short, pack_enable};
       REG_DESIGN_ID: read_value <= DESIGN_ID;
-      REG_OVERFLOW_FIRST: read_value <= {14'd0, overflow_first};
-      REG_STARVE_AT_OVERFLOW: read_value <= starve_at_overflow[23:8];
-      REG_FIFO_AT_OVERFLOW: read_value <= {1'b0, fifo_at_overflow};
-      REG_BLOCKS_AT_OVERFLOW: read_value <= blocks_at_overflow;
       REG_LIGHT: read_value <= {13'd0, light};
       REG_DDR_COMMAND: read_value <= {13'd0, ddr_status_sync[5:3]};
       REG_DDR_CAPTURE_DQ: read_value <= ddr_capture_word[15:0];
@@ -670,16 +678,6 @@ module dla16_top (
       REG_BAD_FOURTH_HIGH: read_value <= bad_fourth[31:16];
       REG_STREAM_STATE: read_value <= {11'd0, overflow_seen, rate_supported_sync[1], capture_broken, stream_fault, running};
       REG_STREAM_BLOCKS: read_value <= stream_blocks;
-      REG_STARVE_LONGEST: read_value <= starve_longest[23:8];
-      REG_STARVE_TOTAL_LOW: read_value <= starve_total[15:0];
-      REG_STARVE_TOTAL_HIGH: read_value <= starve_total[31:16];
-      REG_FIFO_HIGHEST: read_value <= {1'b0, fifo_highest};
-      REG_FAST_RESTARTS: read_value <= {8'd0, fast_restarts_sync1};
-      REG_PWM_WRITES_RUNNING: read_value <= {8'd0, pwm_writes_running};
-      REG_PWM_WRITE_LAST: read_value <= pwm_write_last;
-      REG_PADS_P: read_value <= pads_p;
-      REG_PADS_N: read_value <= pads_n;
-      REG_CLOCK_STATE: read_value <= {14'd0, fast_ready_sync[1], locked_sync[1]};
       default: read_value <= 16'd0;
     endcase
   end

@@ -1,15 +1,9 @@
 # SPDX-License-Identifier: MIT
 """Build FPGA image of DLA-16 with Pango Design Suite.
 
-usage: python fpga/build.py [--pds-bin DIR] [--jobs N] [--all-seeds]
-Result: build-fpga/dla16_fpga.bin: the bitstream, then the text "megabyte DLA16 FPGA design XXXX" (XXXX: DESIGN_ID
-of rtl/dla16_top.v). The FPGA stops reading at the bitstream's end; install tools find the text and know the image.
-A placement counts only if timing is met and the bits of every gray-coded FIFO pointer reach their first sync flop
-within 2.5 ns of each other (half the 200 MHz period), measured in the routed netlist's delays; else the next seed.
-Seeds are placed N at a time, each in its own PDS process and folder (build-fpga/work-seed-*); N defaults to, and is
-at most, the number of physical CPU cores; the first seed in order that counts gives the image, and its timing
-report is kept beside it as build-fpga/dla16_fpga.rtr. --all-seeds places every seed and prints each one's worst
-slack per clock and its failing paths (to judge a design's timing margin, not only to get one image).
+usage: python fpga/build.py [--pds-bin DIR] [--jobs N]
+Result: build-fpga/dla16_fpga.bin. --pds-bin: folder of PDS programs (default C:/pango/PDS_2022.2-SP3/bin, or
+environment variable PDS_BIN). --jobs: most PDS processes run at once (default and most: physical CPU cores).
 """
 import argparse
 import concurrent.futures
@@ -30,6 +24,11 @@ GRAY_POINTER_BUSES = (("u_fifo/write_gray", "u_fifo/write_gray_sync0"), ("u_fifo
                       ("u_queue/write_gray", "u_queue/write_gray_sync0"),
                       ("u_queue/read_gray", "u_queue/read_gray_sync0"))
 GRAY_POINTER_SPREAD_LIMIT_PS = 2500
+ROUTING_ITERATION_LIMIT = 200
+ROUTING_UNROUTED_LIMIT = 100
+ROUTING_CHECK_SECONDS = 30
+STALLED_SEEDS_TO_GIVE_UP = 4
+UNROUTED = re.compile(r"Unrouted nets (\d+) at the end of iteration (\d+)\.")
 FLOP = re.compile(r"V_FFSYN\b[^\n]*\n(?:[^\n]*\n)*?\s*\\(\S+)\s*\(\s*\n((?:\s*\.[A-Z]+ \([^\n]*\n)+)")
 FLOP_PIN = re.compile(r"\.([A-Z]+) \((.*?)\s*\)\s*[,)]")
 PASS_THROUGH = re.compile(r"V_MUX2 \\(\S+)\s*\(\s*\n((?:\s*\.[A-Z0-9]+ \([^\n]*\n)+)")
@@ -92,14 +91,14 @@ def gray_pointer_spreads(sim_text: str, sdf_text: str) -> dict:
             source, _ = by_output[net]
             syncs = sync_flops_reached(net, sync_bus, by_input, pass_throughs, cells)
             if len(syncs) != 1 or source not in cells or syncs[0][0] not in cells:
-                raise ValueError(f"{net}: no single sync flop with delays")
+                raise ValueError("routed design cannot be checked; no image written")
             source_ports, clock_to_output = cells[source]
             sync, through = syncs[0]
             sync_ports, _ = cells[sync]
             arrivals.append(source_ports["CK"] + clock_to_output + through + sync_ports["D"] - sync_ports["CK"])
             bit += 1
         if len(arrivals) < 2:
-            raise ValueError(f"gray pointer {source_bus} not found in routed netlist")
+            raise ValueError("routed design cannot be checked; no image written")
         spreads[source_bus] = max(arrivals) - min(arrivals)
     return spreads
 
@@ -119,43 +118,28 @@ def marked_image(bitstream: bytes, top_text: str) -> bytes:
     return bitstream + IMAGE_MARK + f" design {design_id(top_text)}".encode("ascii")
 
 
+def routing_stalled(log_text: str) -> bool:
+    last = None
+    for last in UNROUTED.finditer(log_text):
+        pass
+    return (last is not None and int(last.group(2)) >= ROUTING_ITERATION_LIMIT
+            and int(last.group(1)) > ROUTING_UNROUTED_LIMIT)
+
+
 def timing_met(report_text: str) -> bool:
     return TIMING_VIOLATED not in report_text and TIMING_MET in report_text
-
-
-def setup_summary(report_text: str) -> dict:
-    section = report_text.split("Setup Summary(Slow Corner):", 1)[-1].split("====", 1)[0]
-    rows = re.findall(r"^\s*(\S+)\s+(\S+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(\d+)\s+(\d+)\s*$", section, re.M)
-    return {launch: (float(wns), int(failing)) for launch, capture, wns, _, failing, _ in rows if launch == capture}
-
-
-def failing_path_groups(report_text: str) -> list:
-    paths = re.findall(r"Slack \(VIOLATED\)\s+(-[\d.]+).*?Startpoint\s*:\s*(\S+).*?Endpoint\s*:\s*(\S+)"
-                       r".*?Path Group\s*:\s*(\S+)", report_text, re.S)
-    groups = {}
-    for slack, start, end, clock in paths:
-        key = (clock, re.sub(r"\[\d+\]", "[]", start.split("/")[0]),
-               re.sub(r"\[\d+\]", "[]", "/".join(end.split("/")[:2])))
-        worst, count = groups.get(key, (0.0, 0))
-        groups[key] = (min(worst, float(slack)), count + 1)
-    return sorted(((worst, count, *key) for key, (worst, count) in groups.items()), key=lambda group: group[0])
-
-
-def all_seed_outcomes(try_seed, parallel: int = 1) -> dict:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool:
-        futures = {seed: pool.submit(try_seed, seed) for seed in PLACEMENT_SEEDS}
-        return {seed: futures[seed].result() for seed in PLACEMENT_SEEDS}
-
-
-def seed_with_most_slack(summaries: dict) -> int | None:
-    return max(summaries, key=lambda seed: min((wns for wns, _ in summaries[seed].values()), default=float("-inf")))
 
 
 class BuildFailed(Exception):
     pass
 
 
+class RoutingStalled(Exception):
+    pass
+
+
 def first_seed_meeting_timing(try_seed, parallel: int = 1, stop_seeds=None):
+    stalled = []
     for start in range(0, len(PLACEMENT_SEEDS), parallel):
         batch = PLACEMENT_SEEDS[start:start + parallel]
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(batch))
@@ -163,11 +147,14 @@ def first_seed_meeting_timing(try_seed, parallel: int = 1, stop_seeds=None):
         try:
             for seed in batch:
                 outcome = futures[seed].result()
+                if outcome == "routing stalled":
+                    stalled.append(seed)
                 if outcome == "build failed":
                     raise BuildFailed(seed)
                 if outcome == "timing met":
                     return True, seed
-                print(f"timing not met with placement seed {seed or 'default'}")
+            if len(stalled) >= STALLED_SEEDS_TO_GIVE_UP:
+                raise RoutingStalled(stalled)
         finally:
             running = [seed for seed in batch if not futures[seed].done()]
             if running and stop_seeds is not None:
@@ -211,16 +198,14 @@ def build_script(fpga: Path, seed: int | None = None) -> str:
             "gen_bit_stream -create_bin_file -unused_io_status UNUSED\n")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Build FPGA image of DLA-16")
-    parser.add_argument("--pds-bin", type=Path, default=Path(os.environ.get("PDS_BIN", DEFAULT_PDS_BIN)))
-    parser.add_argument("--jobs", type=int, help="seeds placed at once (default and most: physical CPU cores)")
-    parser.add_argument("--all-seeds", action="store_true",
-                        help="place every seed and print each one's timing (survey); image from seed with most slack")
-    args = parser.parse_args()
-    fpga = Path(__file__).resolve().parent
-    out = fpga.parent / "build-fpga"
-    jobs = build_jobs(args.jobs, physical_cores(fpga.parent))
+BUILT = "built {image} ({size} bytes)"
+TIMING_NOT_MET = "timing not met; no image written, see {out}"
+DOES_NOT_FIT = "design does not fit FPGA's wiring; no image written, see {out}"
+BUILD_FAILED = "build failed, see {log}"
+USER_MESSAGES = (BUILT, TIMING_NOT_MET, DOES_NOT_FIT, BUILD_FAILED)
+
+
+def seed_runner(fpga: Path, out: Path, pds_bin: Path):
     processes = {}
     stopped = set()
 
@@ -236,21 +221,26 @@ def main() -> int:
         if seed in stopped:
             return "build failed"
         with log.open("w") as output:
-            process = subprocess.Popen([str(args.pds_bin / "pds_shell.exe"), "-file", str(script), "-work_dir",
+            process = subprocess.Popen([str(pds_bin / "pds_shell.exe"), "-file", str(script), "-work_dir",
                                         str(work), "-project_name", "dla16"], cwd=work, stdout=output,
                                        stderr=subprocess.STDOUT)
             processes[seed] = process
-            returncode = process.wait()
+            while True:
+                try:
+                    returncode = process.wait(timeout=ROUTING_CHECK_SECONDS)
+                    break
+                except subprocess.TimeoutExpired:
+                    if routing_stalled(log.read_text(errors="replace")):
+                        subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
+                        process.wait()
+                        return "routing stalled"
         if returncode != 0 or not image.is_file():
             return "build failed"
         if not report.is_file() or not timing_met(report.read_text(errors="replace")):
             return "timing missed"
         netlist = work / "generate_netlist"
-        spreads = gray_pointer_spreads((netlist / f"{TOP_MODULE}_sim.v").read_text(encoding="latin-1"),
-                                       (netlist / f"{TOP_MODULE}_sta.sdf").read_text(encoding="latin-1"))
-        print(f"seed {seed or 'default'} gray pointer bit spread: "
-              + ", ".join(f"{bus} {ps} ps" for bus, ps in spreads.items()))
-        if max(spreads.values()) > GRAY_POINTER_SPREAD_LIMIT_PS:
+        if not gray_pointers_safe((netlist / f"{TOP_MODULE}_sim.v").read_text(encoding="latin-1"),
+                                  (netlist / f"{TOP_MODULE}_sta.sdf").read_text(encoding="latin-1")):
             return "timing missed"
         return "timing met"
 
@@ -259,40 +249,45 @@ def main() -> int:
         for seed in seeds:
             if seed in processes and processes[seed].poll() is None:
                 subprocess.run(["taskkill", "/PID", str(processes[seed].pid), "/T", "/F"], capture_output=True)
-        print("stopped placement seeds no longer needed: " + ", ".join(str(seed or "default") for seed in seeds))
 
+    return try_seed, stop_seeds
+
+
+def clear_image(out: Path) -> None:
     (out / "dla16_fpga.bin").unlink(missing_ok=True)
     kept_timing_report(out).unlink(missing_ok=True)
-    try:
-        if args.all_seeds:
-            outcomes = all_seed_outcomes(try_seed, jobs)
-            summaries = {}
-            for each, outcome in outcomes.items():
-                report = seed_work(out, each) / "report_timing" / f"{TOP_MODULE}.rtr"
-                text = report.read_text(errors="replace") if report.is_file() else ""
-                summary = setup_summary(text)
-                if outcome == "timing met":
-                    summaries[each] = summary
-                print(f"seed {each or 'default'}: {outcome}; worst setup slack per clock: "
-                      + ", ".join(f"{clock} {wns:+.3f} ns ({failing} failing)"
-                                  for clock, (wns, failing) in summary.items()))
-                for worst, count, clock, start, end in failing_path_groups(text):
-                    print(f"    {worst:+.3f} ns x{count} {clock}: {start} -> {end}")
-            print(f"{len(summaries)} of {len(outcomes)} placement seeds count")
-            met, seed = bool(summaries), (seed_with_most_slack(summaries) if summaries else None)
-        else:
-            met, seed = first_seed_meeting_timing(try_seed, jobs, stop_seeds)
-    except BuildFailed as failed:
-        print(f"build failed, see {seed_work(out, failed.args[0])}.log")
-        return 1
-    if not met:
-        print(f"timing not met with any of {len(PLACEMENT_SEEDS)} placement seeds; no image written, see {out}")
-        return 1
+
+
+def write_image(fpga: Path, out: Path, seed: int | None) -> int:
     image = seed_work(out, seed) / "generate_bitstream" / f"{TOP_MODULE}.bin"
     marked = marked_image(image.read_bytes(), (fpga / "rtl" / f"{TOP_MODULE}.v").read_text())
     shutil.copyfile(seed_work(out, seed) / "report_timing" / f"{TOP_MODULE}.rtr", kept_timing_report(out))
     (out / "dla16_fpga.bin").write_bytes(marked)
-    print(f"built {out / 'dla16_fpga.bin'} ({len(marked)} bytes, timing met with placement seed {seed or 'default'})")
+    return len(marked)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build FPGA image of DLA-16")
+    parser.add_argument("--pds-bin", type=Path, default=Path(os.environ.get("PDS_BIN", DEFAULT_PDS_BIN)))
+    parser.add_argument("--jobs", type=int, help="most PDS processes run at once (default and most: physical CPU cores)")
+    args = parser.parse_args()
+    fpga = Path(__file__).resolve().parent
+    out = fpga.parent / "build-fpga"
+    try_seed, stop_seeds = seed_runner(fpga, out, args.pds_bin)
+    clear_image(out)
+    try:
+        met, seed = first_seed_meeting_timing(try_seed, build_jobs(args.jobs, physical_cores(fpga.parent)), stop_seeds)
+    except RoutingStalled:
+        print(DOES_NOT_FIT.format(out=out))
+        return 1
+    except BuildFailed as failed:
+        print(BUILD_FAILED.format(log=f"{seed_work(out, failed.args[0])}.log"))
+        return 1
+    if not met:
+        print(TIMING_NOT_MET.format(out=out))
+        return 1
+    size = write_image(fpga, out, seed)
+    print(BUILT.format(image=out / "dla16_fpga.bin", size=size))
     return 0
 
 

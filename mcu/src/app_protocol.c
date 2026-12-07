@@ -32,6 +32,7 @@
 #define START_PACKED 3u
 #define START_PACKED_BIT 0x01u
 #define START_SHORT_FORM_BIT 0x02u
+#define START_LAG_MASK_BIT 0x04u
 #define FRAME_PWM 0x17u
 #define FRAME_EXIT 0x18u
 #define FRAME_THRESHOLD 0x19u
@@ -169,7 +170,7 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
       if (payload_length >= START_BYTES) {
         const uint8_t asked = payload_length > START_PACKED ? payload[START_PACKED] : 0u;
         const uint8_t packed = (asked & START_PACKED_BIT) != 0u
-                                   ? (uint8_t)(asked & (START_PACKED_BIT | START_SHORT_FORM_BIT))
+                                   ? (uint8_t)(asked & (START_PACKED_BIT | START_SHORT_FORM_BIT | START_LAG_MASK_BIT))
                                    : 0u;
         if (hardware->usb_generation() != 3u) {
           hardware->fault_no_usb3();
