@@ -16,6 +16,7 @@ module ddr3_memory #(
     input  wire        buffer_run,
     input  wire        buffer_enable,
     input  wire        spill_force,
+    input  wire        block_mode,
     input  wire        corrupt_request,
     output reg         memory_error = 1'b0,
     input  wire        in_valid,
@@ -90,6 +91,11 @@ module ddr3_memory #(
   localparam [5:0]  BATCH_BURSTS = 6'd32;
   localparam [6:0]  LINE_WAIT_CYCLES = 7'd64;
   localparam [15:0] CRC_OF_ZERO_LINE = 16'h6A0A;
+  localparam [7:0]  LAST_BLOCK_LINE = 8'd254;
+  localparam [31:0] BLOCK_MAGIC = 32'h5AC4_B10C;
+  localparam [12:0] INSERT_LEVEL = 13'd2048;
+  localparam [9:0]  WHOLE_BLOCK_LINES = 10'd255;
+  localparam [9:0]  HELD_READ_LIMIT = 10'd448;
 
   localparam [4:0] S_IDLE = 5'd0;
   localparam [4:0] S_RESET = 5'd1;
@@ -271,8 +277,33 @@ module ddr3_memory #(
   reg         count_bad = 1'b0;
   reg  [15:0] count_seen = 16'd0;
   reg         calibrated_this_run = 1'b0;
+  reg  [1:0]  block_mode_sync = 2'd0;
+  reg         block_mode_q = 1'b0;
+  reg  [7:0]  block_line = 8'd0;
+  reg  [31:0] block_number = 32'd0;
+  reg         block_to_memory = 1'b0;
+  reg  [7:0]  stage_index = 8'd0;
+  reg         direct_open = 1'b0;
+  reg         inserting = 1'b0;
+  reg  [7:0]  insert_count = 8'd0;
+  reg         insert_room = 1'b0;
+  reg  [127:0] held_lines [0:511];
+  reg  [9:0]  held_write = 10'd0;
+  reg  [9:0]  held_read = 10'd0;
+  reg  [9:0]  held_count = 10'd0;
+  reg  [127:0] held_line = 128'd0;
+  reg         held_line_valid = 1'b0;
+  reg         held_write_go = 1'b0;
+  reg         header_due = 1'b1;
+  reg         held_room = 1'b0;
+  reg         fill_zero = 1'b1;
+  reg  [127:0] held_write_line = 128'd0;
 
   wire command_edge = toggle_sync[2] != toggle_sync[1];
+  wire spill_now = block_mode_q ? block_to_memory : spill;
+  wire memory_idle = block_mode_q && !block_to_memory;
+  wire insert_start = block_mode_q && run_sync[2] && !inserting && !held_line_valid && !direct_open && !direct_go &&
+                      held_count >= WHOLE_BLOCK_LINES && insert_room;
   wire falling_ck = phase == HALF_TICKS;
 
   function [15:0] line_crc(input [127:0] line);
@@ -570,7 +601,10 @@ module ddr3_memory #(
     stage_crc <= combined_crc(stage_crc_quarters);
     corrupt_now <= corrupt_pending && lines_written[20];
     direct_room <= out_level < DIRECT_LIMIT;
-    direct_go <= run_sync[2] && stage_valid && !spill && direct_room && !direct_go;
+    direct_go <= run_sync[2] && stage_valid && !spill_now && direct_room && !direct_go &&
+                 !(block_mode_q && (inserting || insert_start || held_line_valid));
+    insert_room <= out_level < INSERT_LEVEL;
+    block_mode_sync <= {block_mode_sync[0], block_mode};
     slot_is_check <= read_slot == 3'd0;
     slot_is_line <= read_slot != 3'd0 && read_slot <= check_count;
     check_take <= 1'b0;
@@ -621,21 +655,56 @@ module ddr3_memory #(
           last_error_got <= line_c_crc;
           last_error_at <= read_pointer[25:10];
         end
-      end else if (!memory_error) begin
+      end else if (!memory_error && !block_mode_q) begin
         out_write <= 1'b1;
         out_data <= line_c;
       end
     end
+    held_write_go <= line_c_valid && line_c_crc == line_c_expected && !memory_error && block_mode_q;
+    held_write_line <= line_c;
+    if (held_write_go) begin
+      held_lines[held_write[8:0]] <= held_write_line;
+      held_write <= held_write + 10'd1;
+    end
+    held_line <= held_lines[held_read[8:0]];
+    held_line_valid <= inserting;
+    if (held_line_valid) begin
+      out_write <= 1'b1;
+      out_data <= held_line;
+    end
+    if (insert_start) begin
+      inserting <= 1'b1;
+      insert_count <= 8'd0;
+    end
+    if (inserting) begin
+      held_read <= held_read + 10'd1;
+      insert_count <= insert_count + 8'd1;
+      if (insert_count == LAST_BLOCK_LINE) inserting <= 1'b0;
+    end
+    held_count <= held_write - held_read;
     if (!run_sync[2]) begin
       stage_valid <= 1'b0;
+    end else if (!stage_valid && block_mode_q && header_due) begin
+      header_due <= 1'b0;
+      stage_data <= {32'd0, BLOCK_MAGIC, ~block_number, block_number};
+      stage_valid <= 1'b1;
+      stage_index <= 8'd0;
+      block_number <= block_number + 32'd1;
+      block_line <= 8'd1;
+      block_to_memory <= buffer_on && (force_sync[1] || out_level >= SPILL_LEVEL);
     end else if (!stage_valid && in_valid && !in_take) begin
       stage_data <= in_data;
       stage_valid <= 1'b1;
       in_take <= 1'b1;
+      stage_index <= block_line;
+      block_line <= block_line == LAST_BLOCK_LINE ? 8'd0 : block_line + 8'd1;
+      if (block_line == LAST_BLOCK_LINE) header_due <= 1'b1;
     end else if (direct_go && stage_valid) begin
       out_write <= 1'b1;
       out_data <= stage_data;
       stage_valid <= 1'b0;
+      if (block_mode_q && stage_index == 8'd0) direct_open <= 1'b1;
+      if (stage_index == LAST_BLOCK_LINE) direct_open <= 1'b0;
     end
     if (!buffer_on) begin
       spill <= 1'b0;
@@ -645,19 +714,21 @@ module ddr3_memory #(
       spill <= 1'b0;
     end
     fill <= write_pointer - read_pointer;
+    fill_zero <= write_pointer == read_pointer;
+    held_room <= reads_open[25:10] == 16'd0 && {1'b0, held_count} + {1'b0, reads_open[9:0]} < {1'b0, HELD_READ_LIMIT};
     reads_open <= reads_issued - reads_done;
     if (fill > highest_fill) highest_fill <= fill;
-    want_write <= spill && stage_valid && fill < MEMORY_BURSTS - 26'd16;
-    want_read <= fill != 26'd0 && out_level + reads_open[12:0] < READ_LIMIT;
+    want_write <= spill_now && stage_valid && fill < MEMORY_BURSTS - 26'd16;
+    want_read <= !fill_zero && (block_mode_q ? held_room : out_level + reads_open[12:0] < READ_LIMIT);
     nothing_open <= fill == 26'd0 && group_count == 3'd0 && reads_open == 26'd0 &&
                     !line_a_valid && !line_b_valid && !line_c_valid;
     write_go <= want_write && (group_count != 3'd0 ? group_count != 3'd7 :
                                batch < BATCH_BURSTS && !(batch != 6'd0 && write_pointer[6:0] == 7'd0));
     read_go <= want_read && batch != BATCH_BURSTS && !(batch != 6'd0 && read_pointer[6:0] == 7'd0);
     refresh_owed <= refreshes_due != refreshes_done;
-    close_due <= group_count != 3'd0 && fill == 26'd0;
-    group_closes <= group_count == 3'd7 || (group_count != 3'd0 && fill == 26'd0);
-    group_waits <= group_count != 3'd0 && group_count != 3'd7 && fill == 26'd0 && spill &&
+    close_due <= group_count != 3'd0 && (fill_zero || memory_idle);
+    group_closes <= group_count == 3'd7 || (group_count != 3'd0 && (fill_zero || memory_idle));
+    group_waits <= group_count != 3'd0 && group_count != 3'd7 && fill_zero && spill_now &&
                    line_wait != LINE_WAIT_CYCLES;
     if (!buffer_mode) begin
       refresh_ticks <= 11'd0;
@@ -686,7 +757,8 @@ module ddr3_memory #(
         4'd9: ram_data <= {8'd0, write_pointer[25:16]};
         4'd10: ram_data <= {2'd0, highest_fill[15:0]};
         4'd11: ram_data <= {8'd0, highest_fill[25:16]};
-        4'd12: ram_data <= {12'd0, memory_error, spill, buffer_on, buffer_mode, init_done};
+        4'd12: ram_data <= {2'd0, block_mode_q, held_count, memory_error, spill_now, buffer_on, buffer_mode,
+                            init_done};
         4'd13: ram_data <= {5'd0, out_level};
         4'd14: ram_data <= {2'd0, read_pointer[15:0]};
         4'd15: ram_data <= {8'd0, read_pointer[25:16]};
@@ -898,6 +970,19 @@ module ddr3_memory #(
     run_before <= run_sync[2];
     if (!run_sync[2]) calibrated_this_run <= 1'b0;
     if (!run_sync[2]) memory_error <= 1'b0;
+    if (!run_sync[2]) begin
+      block_mode_q <= block_mode_sync[1];
+      block_line <= 8'd0;
+      header_due <= 1'b1;
+      block_number <= 32'd0;
+      block_to_memory <= 1'b0;
+      direct_open <= 1'b0;
+      inserting <= 1'b0;
+      held_write <= 10'd0;
+      held_read <= 10'd0;
+      held_line_valid <= 1'b0;
+      held_write_go <= 1'b0;
+    end
     if (run_sync[2] && !run_before) begin
       fill <= 26'd0;
       group_count <= 3'd0;

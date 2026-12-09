@@ -85,7 +85,7 @@ module dla16_top (
   localparam [15:0] REG_ADC_STATE = 16'h00DA;
   localparam [15:0] REG_ADC_HIGHEST = 16'h00DB;
   localparam [15:0] REG_ADC_LOWEST = 16'h00DC;
-  localparam [15:0] DESIGN_ID = 16'h0003;
+  localparam [15:0] DESIGN_ID = 16'h0004;
   localparam [16:0] FLUSH_CLOCKS = 17'd125000;
   localparam [17:0] SHORT_BLOCK_CLOCKS = 18'd240000;
   localparam [15:0] REG_PWM_WRITES_RUNNING = 16'h00FE;
@@ -96,6 +96,7 @@ module dla16_top (
   localparam [15:0] REG_CHANNEL_ORDER_LAST = 16'h0021;
   localparam [14:0] WORDS_PER_BLOCK = 15'd1024;
   localparam [14:0] FRAMED_DATA_WORDS = 15'd1023;
+  localparam [14:0] ORDERED_DATA_WORDS = 15'd1020;
   localparam integer PWM_COUNT = 6;
   localparam integer PWM_WORDS = PWM_COUNT * 4;
   localparam integer THRESHOLD_PWM_BITS = 11;
@@ -236,8 +237,10 @@ module dla16_top (
   reg  [31:0]             starve_total = 32'd0;
   reg  [14:0]             fifo_highest = 15'd0;
   reg  [1:0]              fast_ready_sync = 2'b00;
-  wire                    stream_framed = pack_enable && !test_pattern;
-  wire [14:0]             block_data_words = stream_framed ? FRAMED_DATA_WORDS : WORDS_PER_BLOCK;
+  wire                    stream_ordered = !pack_enable && !test_pattern;
+  wire                    stream_framed = !test_pattern;
+  wire [14:0]             block_data_words = test_pattern ? WORDS_PER_BLOCK :
+                                             pack_enable ? FRAMED_DATA_WORDS : ORDERED_DATA_WORDS;
   wire [3:0]              order_index = access_register[3:0] - REG_CHANNEL_ORDER_FIRST[3:0];
   wire                    clk_200m;
   wire                    clk_ref;
@@ -444,6 +447,7 @@ module dla16_top (
       .buffer_run(capture_run_sync[2]),
       .buffer_enable(ddr_buffer_enable),
       .spill_force(ddr_spill_force),
+      .block_mode(stream_ordered),
       .corrupt_request(ddr_corrupt_request),
       .memory_error(ddr_memory_error),
       .in_valid(queue_valid),
@@ -514,6 +518,7 @@ module dla16_top (
       .stream_framed(stream_framed),
       .stream_short_form(pack_short),
       .stream_lag_mode(pack_lag),
+      .stream_ordered(stream_ordered),
       .stream_word(test_pattern ? pattern : fifo_word),
       .stream_take(stream_take),
       .stream_block_sent(stream_block_sent),

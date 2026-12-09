@@ -25,6 +25,7 @@ module hspi_link (
     input  wire        stream_framed,
     input  wire        stream_short_form,
     input  wire        stream_lag_mode,
+    input  wire        stream_ordered,
     input  wire [31:0] stream_word,
     output wire        stream_take,
     output reg         stream_block_sent = 1'b0,
@@ -57,6 +58,7 @@ module hspi_link (
   localparam [15:0] SHORT_FORM_MARK = 16'h5AC1;
   localparam [15:0] LAG_MARK = 16'h5AC2;
   localparam [15:0] LAG_SHORT_FORM_MARK = 16'h5AC3;
+  localparam [15:0] ORDERED_MARK = 16'h5AC4;
 
   function [31:0] crc_next(input [31:0] crc, input [31:0] word);
     integer bit_index;
@@ -299,7 +301,8 @@ module hspi_link (
 
       SEND_DATA: begin
         bus_out <= block_framed && block_word == 10'd0 ?
-                     {stream_lag_mode ? (stream_short_form ? LAG_SHORT_FORM_MARK : LAG_MARK)
+                     {stream_ordered ? ORDERED_MARK :
+                      stream_lag_mode ? (stream_short_form ? LAG_SHORT_FORM_MARK : LAG_MARK)
                                       : (stream_short_form ? SHORT_FORM_MARK : FRAME_MARK), 5'd0, block_real_words} :
                    take_now ? stream_word : 32'd0;
         tx_crc <= tx_crc_next;
