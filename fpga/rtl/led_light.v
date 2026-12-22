@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module led_light (
     input  wire       clk,
     input  wire [2:0] light_n,

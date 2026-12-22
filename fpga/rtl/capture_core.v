@@ -2,22 +2,24 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module capture_core (
     input  wire         clk,
     input  wire         enable,
     input  wire [3:0]   rate_code,
     input  wire [2:0]   lanes_log2,
-    input  wire         packed,
+    input  wire [9:0]   sample_phase,
     input  wire [63:0]  slot_channels,
     input  wire [127:0] samples,
     output reg  [31:0]  word = 32'd0,
     output reg          word_valid = 1'b0,
-    output reg          rate_supported = 1'b0,
-    output wire [127:0] step_bytes,
-    output wire         step_valid
+    output reg          rate_supported = 1'b0
 );
 
   reg  [9:0]   spacing = 10'd0;
+  reg  [9:0]   phase = 10'd0;
+  reg  [1:0]   pick_shift = 2'd0;
   reg  [127:0] samples_q = 128'd0;
   reg  [9:0]   until = 10'd0;
   reg  [127:0] picked = 128'd0;
@@ -37,18 +39,38 @@ module capture_core (
   wire [2:0]   words_per_group = lanes[4:2];
   wire [2:0]   bytes_after = {1'b0, partial_bytes} + lanes[2:0];
   wire [31:0]  lane_bytes = lanes == 5'd1 ? {24'd0, ordered[7:0]} : {16'd0, ordered[15:0]};
-  wire [55:0]  partial_joined = {32'd0, partial} | ({24'd0, lane_bytes} << (partial_bytes * 8));
+  wire [31:0]  partial_joined = {8'd0, partial} | (lane_bytes << (partial_bytes * 8));
   wire         first_pick = until < 10'd8;
   wire         second_pick = spacing == 10'd5 && until <= 10'd2;
   wire [4:0]   collected_total = {1'b0, collected_count} + {1'b0, picked_count};
 
-  assign step_bytes = ordered;
-  assign step_valid = ordered_valid;
+  wire [127:0] picks;
+  wire [255:0] joined;
+  wire [127:0] joined_low;
+  wire [255:0] joined_carry;
+  wire [127:0] ordered_next;
 
-  reg  [7:0]   channel_samples;
-  reg  [15:0]  joined;
-  integer slot;
-  integer channel;
+  genvar lane;
+  generate
+    for (lane = 0; lane < 16; lane = lane + 1) begin : per_lane
+      wire [7:0]  channel_samples = samples_q[lane*8 +: 8];
+      wire [15:0] padded_samples = {8'd0, channel_samples};
+      wire [3:0]  shift = {2'd0, pick_shift};
+      wire [15:0] lane_joined = collected[lane*16 +: 16] | ({8'd0, picked[lane*8 +: 8]} << collected_count);
+      wire [3:0]  source_channel = slot_channels[lane*4 +: 4];
+
+      assign picks[lane*8 +: 8] =
+          spacing == 10'd1 ? channel_samples :
+          spacing == 10'd2 ? {4'd0, padded_samples[shift + 4'd6], padded_samples[shift + 4'd4],
+                              padded_samples[shift + 4'd2], padded_samples[shift]} :
+          spacing == 10'd4 ? {6'd0, padded_samples[shift + 4'd4], padded_samples[shift]} :
+          {6'd0, second_pick && channel_samples[until[2:0] + 3'd5], first_pick && channel_samples[until[2:0]]};
+      assign joined[lane*16 +: 16] = lane_joined;
+      assign joined_low[lane*8 +: 8] = lane_joined[7:0];
+      assign joined_carry[lane*16 +: 16] = {8'd0, lane_joined[15:8]};
+      assign ordered_next[lane*8 +: 8] = group[source_channel*8 +: 8];
+    end
+  endgenerate
 
   always @(posedge clk) begin
     case (rate_code)
@@ -69,20 +91,19 @@ module capture_core (
       4'd14: spacing <= 10'd1000;
       default: spacing <= 10'd0;
     endcase
-    rate_supported <= spacing != 10'd0 && (packed || {7'd0, lanes} <= {spacing, 2'b00});
+    rate_supported <= spacing != 10'd0 && {6'd0, lanes} <= {spacing, 1'b0};
+    phase <= sample_phase < spacing ? sample_phase : 10'd0;
+    pick_shift <= spacing == 10'd2 ? {1'b0, phase[0]} : spacing == 10'd4 ? phase[1:0] : 2'd0;
 
     samples_q <= samples;
     word_valid <= 1'b0;
     group_valid <= 1'b0;
     ordered_valid <= group_valid;
 
-    for (slot = 0; slot < 16; slot = slot + 1) begin
-      channel = slot_channels[slot*4 +: 4];
-      ordered[slot*8 +: 8] <= group[channel*8 +: 8];
-    end
+    ordered <= ordered_next;
 
     if (!enable || !rate_supported) begin
-      until <= 10'd0;
+      until <= phase;
       picked <= 128'd0;
       picked_count <= 4'd0;
       collected <= 256'd0;
@@ -92,17 +113,7 @@ module capture_core (
       partial <= 24'd0;
       ordered_valid <= 1'b0;
     end else begin
-      for (channel = 0; channel < 16; channel = channel + 1) begin
-        channel_samples = samples_q[channel*8 +: 8];
-        case (spacing)
-          10'd1: picked[channel*8 +: 8] <= channel_samples;
-          10'd2: picked[channel*8 +: 8] <= {4'd0, channel_samples[6], channel_samples[4], channel_samples[2],
-                                            channel_samples[0]};
-          10'd4: picked[channel*8 +: 8] <= {6'd0, channel_samples[4], channel_samples[0]};
-          default: picked[channel*8 +: 8] <= {6'd0, second_pick && channel_samples[until[2:0] + 3'd5],
-                                              first_pick && channel_samples[until[2:0]]};
-        endcase
-      end
+      picked <= picks;
       case (spacing)
         10'd1: picked_count <= 4'd8;
         10'd2: picked_count <= 4'd4;
@@ -115,19 +126,13 @@ module capture_core (
         else until <= until + spacing - 10'd8;
       end
 
-      for (channel = 0; channel < 16; channel = channel + 1) begin
-        joined = collected[channel*16 +: 16] | ({8'd0, picked[channel*8 +: 8]} << collected_count);
-        if (collected_total >= 5'd8) begin
-          group[channel*8 +: 8] <= joined[7:0];
-          collected[channel*16 +: 16] <= {8'd0, joined[15:8]};
-        end else begin
-          collected[channel*16 +: 16] <= joined;
-        end
-      end
       if (collected_total >= 5'd8) begin
+        group <= joined_low;
+        collected <= joined_carry;
         group_valid <= 1'b1;
         collected_count <= collected_total[3:0] - 4'd8;
       end else begin
+        collected <= joined;
         collected_count <= collected_total[3:0];
       end
 

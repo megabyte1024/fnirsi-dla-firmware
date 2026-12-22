@@ -2,14 +2,15 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module fast_inputs (
     input  wire          clk_ref,
     input  wire          ref_locked,
     input  wire [15:0]   pads,
     output wire          rclk,
     output reg  [127:0]  samples = 128'd0,
-    output reg           ready = 1'b0,
-    output reg  [7:0]    restarts = 8'd0
+    output reg           ready = 1'b0
 );
 
   localparam [15:0] BANK_R1_CHANNELS = 16'h0305;
@@ -77,7 +78,6 @@ module fast_inputs (
   always @(posedge clk_ref) begin
     locked_sync <= {locked_sync[0], ref_locked && locked_r1 && locked_r2};
     if (!locked_sync[1]) begin
-      if (ready && restarts != 8'hFF) restarts <= restarts + 8'd1;
       step <= 8'd0;
       gate_open <= 1'b0;
       divider_run <= 1'b0;

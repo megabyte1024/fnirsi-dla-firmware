@@ -22,6 +22,7 @@
 #define BOOT_FPGA_PAGE_BYTES 256u
 #define BOOT_FPGA_CRC_MAX_BYTES 0x10000u
 #define BOOT_FPGA_FLASH_BYTES 0x1000000u
+#define BOOT_UNUSED_MS 10000u
 #define BOOT_OPEN_NONE 0u
 #define BOOT_OPEN_MCU 1u
 #define BOOT_OPEN_FPGA 2u
@@ -47,12 +48,17 @@ struct BootUpdate {
   uint32_t first_word;
   uint8_t open;
   uint8_t bus_ready;
+  uint8_t commanded;
+  uint8_t configured;
+  uint32_t configured_at_ms;
   uint8_t hold[BOOT_FPGA_HOLD_BYTES];
 };
 
 int boot_application_complete(const struct BootHardware* hardware);
 int boot_should_start_application(const struct BootHardware* hardware);
 int boot_application_wants_watchdog(const struct BootHardware* hardware);
+int boot_should_leave_unused(struct BootUpdate* update, const struct BootHardware* hardware, int usb_configured,
+                             uint32_t now_ms);
 uint16_t boot_handle_command(struct BootUpdate* update, const struct BootHardware* hardware, const uint8_t* command,
                              uint16_t length, uint8_t* reply);
 

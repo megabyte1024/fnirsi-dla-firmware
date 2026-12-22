@@ -2,25 +2,25 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module line_queue #(
-    parameter integer LINE_BITS = 9
+    parameter integer LINE_BITS = 10
 ) (
-    input  wire         write_clk,
-    input  wire         write_reset,
-    input  wire         write_valid,
-    input  wire [127:0] write_data,
-    output reg          overflow = 1'b0,
-    input  wire         read_clk,
-    input  wire         read_reset,
-    input  wire         read_take,
-    output reg          read_valid = 1'b0,
-    output reg  [127:0] read_data = 128'd0,
-    output reg          read_urgent = 1'b0
+    input  wire                 write_clk,
+    input  wire                 write_reset,
+    input  wire                 write_valid,
+    input  wire [127:0]         write_data,
+    output reg                  overflow = 1'b0,
+    input  wire                 read_clk,
+    input  wire                 read_reset,
+    input  wire                 read_take,
+    output reg  [LINE_BITS:0]   read_level = {(LINE_BITS + 1){1'b0}},
+    output reg  [127:0]         read_head = 128'd0
 );
 
   localparam [LINE_BITS:0] DEPTH = {1'b1, {LINE_BITS{1'b0}}};
   localparam [LINE_BITS:0] FULL_LEVEL = DEPTH - 4;
-  localparam [LINE_BITS:0] URGENT_LEVEL = DEPTH >> 2;
 
   function [LINE_BITS:0] to_gray(input [LINE_BITS:0] value);
     to_gray = value ^ (value >> 1);
@@ -53,11 +53,9 @@ module line_queue #(
   reg  [LINE_BITS:0]   write_gray_sync0 = {(LINE_BITS + 1){1'b0}};
   reg  [LINE_BITS:0]   write_gray_sync1 = {(LINE_BITS + 1){1'b0}};
   reg  [LINE_BITS:0]   write_line_at_read = {(LINE_BITS + 1){1'b0}};
-  reg  [127:0]         fetched = 128'd0;
-  reg                  fetching = 1'b0;
-  wire                 output_free = !read_valid || read_take;
-  wire [LINE_BITS:0]   lines_waiting = write_line_at_read - read_line;
   reg                  read_reset_q = 1'b1;
+  wire [LINE_BITS:0]   read_line_next = read_reset_q ? {(LINE_BITS + 1){1'b0}} :
+                                        read_line + {{LINE_BITS{1'b0}}, read_take};
 
   always @(posedge write_clk) begin
     read_gray_sync0 <= read_gray;
@@ -88,25 +86,10 @@ module line_queue #(
     write_gray_sync1 <= write_gray_sync0;
     write_line_at_read <= from_gray(write_gray_sync1);
     read_reset_q <= read_reset;
-    read_urgent <= !read_reset_q && lines_waiting >= URGENT_LEVEL;
-    fetched <= memory[read_line[LINE_BITS-1:0]];
-    if (read_reset_q) begin
-      read_line <= {(LINE_BITS + 1){1'b0}};
-      read_gray <= {(LINE_BITS + 1){1'b0}};
-      read_valid <= 1'b0;
-      fetching <= 1'b0;
-    end else begin
-      if (read_take) read_valid <= 1'b0;
-      if (fetching) begin
-        read_data <= fetched;
-        read_valid <= 1'b1;
-        fetching <= 1'b0;
-      end else if (output_free && read_line != write_line_at_read) begin
-        fetching <= 1'b1;
-        read_line <= read_line + 1'b1;
-        read_gray <= to_gray(read_line + 1'b1);
-      end
-    end
+    read_head <= memory[read_line_next[LINE_BITS-1:0]];
+    read_line <= read_line_next;
+    read_gray <= to_gray(read_line_next);
+    read_level <= read_reset_q ? {(LINE_BITS + 1){1'b0}} : write_line_at_read - read_line_next;
   end
 
 endmodule

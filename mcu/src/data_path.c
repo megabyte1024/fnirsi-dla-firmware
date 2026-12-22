@@ -34,10 +34,14 @@ void data_path_start(struct DataPath* path, uint32_t* rx0, uint32_t* rx1) {
   path->received = 0;
   path->taken = 0;
   path->fault_at = 0;
-  path->halts = 0;
-  path->halt_position = 0;
   path->end_marker = kEndMarkerNone;
   path->idle_marker_done = 0;
+  path->held = 0;
+  path->numbered = 0;
+  path->skip = 0;
+  path->next_block = 0;
+  path->kept_blocks = 0;
+  path->oldest_held = 0;
   *rx0 = 0;
   *rx1 = DATA_BLOCK_BYTES;
 }
@@ -66,7 +70,8 @@ int data_path_block(struct DataPath* path, int status_ok, struct DataRx* rx) {
     return 0;
   }
   path->block = 0;
-  path->pending += DATA_WINDOW_BYTES;
+  path->pending += DATA_WINDOW_BYTES - path->skip;
+  path->skip = 0;
   path->window = wrap(path->window + DATA_WINDOW_BYTES);
   rx->offset0 = path->window;
   rx->offset1 = path->window + DATA_BLOCK_BYTES;
@@ -84,7 +89,7 @@ int data_path_resume(struct DataPath* path) {
 
 int data_path_next(struct DataPath* path, struct DataTransfer* transfer) {
   uint32_t bytes = path->pending;
-  if (path->stopped || path->fault != DATA_FAULT_NONE || path->in_flight || bytes == 0) return 0;
+  if (path->stopped || path->fault != DATA_FAULT_NONE || path->held || path->in_flight || bytes == 0) return 0;
   if (path->end_marker == kEndMarkerSent) return 0;
   if (bytes > DATA_TRANSFER_PACKETS * DATA_PACKET_BYTES) bytes = DATA_TRANSFER_PACKETS * DATA_PACKET_BYTES;
   if (bytes > DATA_RING_BYTES - path->send) bytes = DATA_RING_BYTES - path->send;
@@ -159,7 +164,9 @@ int data_path_end_marker_now(struct DataPath* path) {
 int data_path_end_marker_in_flight(const struct DataPath* path) { return path->end_marker == kEndMarkerSent; }
 
 int data_path_idle_marker_now(struct DataPath* path) {
-  if (path->stopped || path->fault != DATA_FAULT_NONE || path->in_flight || path->pending != 0) return 0;
+  if (path->stopped || path->fault != DATA_FAULT_NONE || path->held || path->in_flight || path->pending != 0) {
+    return 0;
+  }
   if (path->end_marker != kEndMarkerNone || path->idle_marker_done) return 0;
   path->end_marker = kEndMarkerSent;
   path->idle_marker_done = 1;
@@ -172,12 +179,49 @@ int data_path_end_marker_done(struct DataPath* path) {
   return 1;
 }
 
-void data_path_link(struct DataPath* path, int usb3_configured) {
-  if (!usb3_configured) set_fault(path, DATA_FAULT_NO_USB3);
+void data_path_hold(struct DataPath* path) {
+  path->held = 1;
+  path->in_flight = 0;
+  if (path->end_marker == kEndMarkerSent) path->end_marker = path->stopped ? kEndMarkerDue : kEndMarkerNone;
 }
 
-void data_path_halt(struct DataPath* path) {
-  ++path->halts;
-  path->halt_position = path->taken;
+uint32_t data_path_landing(const struct DataPath* path) { return wrap(path->window + path->block * DATA_BLOCK_BYTES); }
+
+void data_path_drop(struct DataPath* path) {
+  path->send = data_path_landing(path);
+  path->skip = path->block * DATA_BLOCK_BYTES;
+  path->pending = 0;
+  path->taken = path->received;
+  path->in_flight = 0;
+  path->paused = 0;
+  path->end_marker = kEndMarkerNone;
+  path->idle_marker_done = 1;
+}
+
+void data_path_let_go(struct DataPath* path) { path->held = 0; }
+
+void data_path_number(struct DataPath* path, uint32_t number) {
+  if (path->stopped || path->fault != DATA_FAULT_NONE) return;
+  if (path->numbered && number != path->next_block) {
+    set_fault(path, DATA_FAULT_BLOCK_NUMBER);
+    return;
+  }
+  path->numbered = 1;
+  path->next_block = number + 1u;
+  if ((uint32_t)(path->next_block - path->oldest_held) > path->kept_blocks) {
+    path->oldest_held = path->next_block - path->kept_blocks;
+  }
+}
+
+uint8_t data_path_rewind_check(const struct DataPath* path, uint32_t block) {
+  const uint32_t past_oldest = block - path->oldest_held;
+  if (past_oldest <= (uint32_t)(path->next_block - path->oldest_held)) return DATA_REFUSED_NONE;
+  return (int32_t)past_oldest < 0 ? DATA_REFUSED_NOT_HELD : DATA_REFUSED_NOT_SENT;
+}
+
+void data_path_rewind(struct DataPath* path, uint32_t block) {
+  data_path_drop(path);
+  path->numbered = 1;
+  path->next_block = block;
 }
 

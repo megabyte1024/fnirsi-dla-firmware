@@ -38,6 +38,17 @@ int boot_application_wants_watchdog(const struct BootHardware* hardware) {
   return hardware->read(BOOT_MARKER_ADDRESS, &marker, 1) == 0 && marker == BOOT_APP_MARKER;
 }
 
+int boot_should_leave_unused(struct BootUpdate* update, const struct BootHardware* hardware, int usb_configured,
+                             uint32_t now_ms) {
+  if (!usb_configured || !update->configured) {
+    update->configured = usb_configured != 0;
+    update->configured_at_ms = now_ms;
+    return 0;
+  }
+  return !update->commanded && now_ms - update->configured_at_ms >= BOOT_UNUSED_MS &&
+         hardware->boot_selection() != BOOTLOADER_NEXT && boot_application_complete(hardware);
+}
+
 static uint32_t read_u32(const uint8_t* bytes) {
   return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
 }
@@ -202,6 +213,7 @@ uint16_t boot_handle_command(struct BootUpdate* update, const struct BootHardwar
                              uint16_t length, uint8_t* reply) {
   uint16_t i;
   if (length < 2 || command[0] != COMMAND_MARK) return 0;
+  update->commanded = 1;
   for (i = 0; i < BOOT_REPLY_BYTES; ++i) reply[i] = 0;
   switch (command[1]) {
     case CMD_VERSION:

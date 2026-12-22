@@ -21,7 +21,6 @@ enum : uint32_t {
   kRegisterShift = 16,
   kUserFieldMask = 0x03,
   kUserFieldRead = 0x01,
-  kPb23PulseMs = 100,
   kSupplySettleMs = 5,
   kSendPolls = 1000,
   kPinFpgaRequests = 1u << 18,
@@ -46,7 +45,7 @@ enum : uint8_t {
   kCfgHardwareAck = 0x80,
   kAuxTxClockInvert = 0x01,
   kAuxAckAfterDelay = 0x04,
-  kAuxDualDmaRequest = 0x20,
+  kAuxFastDmaRequest = 0x20,
   kAuxAckDelayMask = 0x18,
   kCtrlEnable = 0x01,
   kCtrlDma = 0x02,
@@ -96,7 +95,7 @@ void fpga_link_init(void) {
   init_pins();
   R8_HSPI_CFG = (uint8_t)((R8_HSPI_CFG & kCfgKeep) | kCfgUpMode | kCfg32Bit | kCfgHardwareAck | kCfgTxToggle |
                           kCfgRxToggle);
-  R8_HSPI_AUX = (uint8_t)((R8_HSPI_AUX | kAuxDualDmaRequest | kAuxTxClockInvert | kAuxAckAfterDelay) &
+  R8_HSPI_AUX = (uint8_t)((R8_HSPI_AUX | kAuxFastDmaRequest | kAuxTxClockInvert | kAuxAckAfterDelay) &
                           ~kAuxAckDelayMask);
   R8_HSPI_CTRL &= (uint8_t)~kCtrlClearMask;
   R32_HSPI_TX_ADDR0 = (uint32_t)(uintptr_t)&tx_word;
@@ -116,7 +115,7 @@ void fpga_link_init(void) {
 
 static uint8_t pb23_level;
 
-void fpga_link_set_pb23(uint8_t level) {
+static void set_pb23(uint8_t level) {
   pb23_level = level != 0;
   if (level != 0) {
     R32_PB_OUT |= kPinPb23;
@@ -125,7 +124,7 @@ void fpga_link_set_pb23(uint8_t level) {
   }
 }
 
-void fpga_link_toggle_pb23(void) { fpga_link_set_pb23(!pb23_level); }
+void fpga_link_toggle_pb23(void) { set_pb23(!pb23_level); }
 
 void fpga_link_set_pb22(uint8_t level) {
   if (level != 0) {
@@ -147,38 +146,6 @@ void fpga_link_set_pb24(uint8_t level) {
     pb23_level = 0;
     R32_PB_CLR = kPinPb22 | kPinPb23 | kPinPb24;
   }
-}
-
-void fpga_link_set_hspi_enable(uint8_t enable) {
-  if (enable != 0) {
-    R8_HSPI_CTRL |= kCtrlEnable;
-  } else {
-    R8_HSPI_CTRL &= (uint8_t)~kCtrlEnable;
-  }
-}
-
-void fpga_link_read_pins(uint32_t* port_a, uint32_t* port_b, uint32_t* direction_a, uint32_t* direction_b) {
-  *port_a = R32_PA_PIN;
-  *port_b = R32_PB_PIN;
-  *direction_a = R32_PA_DIR;
-  *direction_b = R32_PB_DIR;
-}
-
-int fpga_link_set_control_output(uint8_t pin, uint8_t level) {
-  if (pin > 31u || (kPortAOutputs & (1u << pin)) == 0) return -1;
-  if (level != 0) {
-    R32_PA_OUT |= 1u << pin;
-  } else {
-    R32_PA_CLR = 1u << pin;
-  }
-  return 0;
-}
-
-void fpga_link_pulse_pb23(void) {
-  fpga_link_set_pb23(0);
-  fpga_link_set_pb23(1);
-  delay_ms(kPb23PulseMs);
-  fpga_link_set_pb23(0);
 }
 
 static void set_user_field(uint32_t field) {

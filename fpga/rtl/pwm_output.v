@@ -2,11 +2,12 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module pwm_output #(
     parameter integer WIDTH = 32
 ) (
     input  wire             clk,
-    input  wire             restart,
     input  wire [WIDTH-1:0] period,
     input  wire [WIDTH-1:0] high_ticks,
     output reg              out = 1'b0
@@ -24,7 +25,7 @@ module pwm_output #(
     last_count <= period - 1'b1;
     always_high <= high_ticks > last_count;
     low_above <= last_count - high_ticks;
-    if (!running || restart || count == {WIDTH{1'b0}}) count <= last_count;
+    if (!running || count == {WIDTH{1'b0}}) count <= last_count;
     else count <= count - 1'b1;
     high_now <= running && (always_high || count > low_above);
     out <= high_now;

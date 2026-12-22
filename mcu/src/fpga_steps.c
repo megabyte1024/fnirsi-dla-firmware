@@ -9,12 +9,10 @@
 #define CONTROL_RUN 0u
 #define REG_ARM 0x97u
 #define REG_LIGHT 0x42u
-#define REG_PACK 0xE0u
 #define REG_DESIGN_ID 0xE1u
 #define LIGHT_RED 6u
 #define LIGHT_GREEN 5u
 #define LIGHT_BLUE 3u
-#define LIGHT_ALL 0u
 #define DESIGN_TIMEOUT_MS 3000u
 #define REG_THRESHOLD_PERIOD_LOW 0x36u
 #define THRESHOLD_PERIOD 1000u
@@ -38,13 +36,14 @@
 #define REG_CHANNEL_COUNT 0x19u
 #define REG_CHANNEL_ORDER_FIRST 0x1Au
 #define CHANNELS 16u
+#define REG_KEPT_BLOCKS 0xD1u
+#define KEPT_BLOCKS_STEPS 1u
 
 #define WRITE(reg, value) {FPGA_STEP_WRITE, (reg), (value)}
 #define AWAIT_DESIGN(id, ms) {FPGA_STEP_AWAIT_DESIGN, (id), (ms)}
 #define LOOK(light) WRITE(REG_LIGHT, (light))
 #define IDLE_LOOK LOOK(LIGHT_RED)
 #define READY_LOOK LOOK(LIGHT_GREEN)
-#define DATA_START {FPGA_STEP_DATA_START, 0u, 0u}
 #define STOP_AGAIN_WHEN_QUIET {FPGA_STEP_PAUSE, 0u, FPGA_STOP_REPEAT_MS}, WRITE(REG_CONTROL, CONTROL_STOP)
 #define COUNT(steps) ((uint16_t)(sizeof(steps) / sizeof((steps)[0])))
 
@@ -211,15 +210,14 @@ int fpga_queue_pwm(struct FpgaQueue* queue, const uint8_t* payload, uint16_t len
 }
 
 static const struct FpgaStep kCaptureLook[] = {LOOK(LIGHT_BLUE)};
-static const struct FpgaStep kPackedLook[] = {LOOK(LIGHT_ALL)};
 
 static const struct FpgaStep kStartEnd[] = {
-    DATA_START,
     WRITE(REG_ARM, 1),
     WRITE(REG_CONTROL, CONTROL_RUN),
 };
 
-#define CAPTURE_START_STEPS (1u + THRESHOLD_STEPS + 2u + CHANNELS / 2u + COUNT(kCaptureLook) + COUNT(kStartEnd))
+#define CAPTURE_START_STEPS \
+  (1u + THRESHOLD_STEPS + 2u + CHANNELS / 2u + KEPT_BLOCKS_STEPS + COUNT(kCaptureLook) + 1u + COUNT(kStartEnd))
 
 static void put(struct FpgaQueue* queue, uint8_t kind, uint16_t reg, uint16_t value) {
   const struct FpgaStep step = {kind, reg, value};
@@ -231,15 +229,33 @@ static void put_all(struct FpgaQueue* queue, const struct FpgaStep* steps, uint1
   for (i = 0; i < count; ++i) push_unchecked(queue, &steps[i]);
 }
 
-static uint16_t channel_count_code(uint16_t mask) {
+static const uint16_t kSampleSpacingNsOfRateCode[RATE_INDEX_FASTEST + 1u] = {1,  2,  4,  5,   8,   10,   20, 25,
+                                                                              40, 50, 100, 200, 250, 500, 1000};
+
+static uint16_t selected_lanes(uint16_t mask) {
   uint16_t count = 0;
   uint16_t bits;
   for (bits = mask; bits != 0; bits = (uint16_t)(bits & (bits - 1u))) ++count;
-  if (count == 1) return 0x50;
-  if (count <= 2) return 0x00;
-  if (count <= 4) return 0x10;
-  if (count <= 8) return 0x20;
-  return 0x30;
+  if (count == 1) return 1;
+  if (count <= 2) return 2;
+  if (count <= 4) return 4;
+  if (count <= 8) return 8;
+  return 16;
+}
+
+static uint16_t channel_count_code(uint16_t mask) {
+  switch (selected_lanes(mask)) {
+    case 1:
+      return 0x50;
+    case 2:
+      return 0x00;
+    case 4:
+      return 0x10;
+    case 8:
+      return 0x20;
+    default:
+      return 0x30;
+  }
 }
 
 static int channel_selected(uint16_t mask, uint8_t channel) {
@@ -264,9 +280,9 @@ static void put_channel_order(struct FpgaQueue* queue, uint16_t mask) {
 }
 
 int fpga_queue_capture_start(struct FpgaQueue* queue, uint8_t rate_index, int16_t centivolts,
-                             uint16_t channel_mask, uint8_t packed) {
+                             uint16_t channel_mask, uint16_t kept_blocks) {
   struct FpgaStep threshold[THRESHOLD_STEPS];
-  if (free_steps(queue) < CAPTURE_START_STEPS + (packed ? 1u : 0u)) return -1;
+  if (free_steps(queue) < CAPTURE_START_STEPS) return -1;
   add_threshold(threshold, 0, centivolts);
   put(queue, FPGA_STEP_WRITE, REG_CONTROL, CONTROL_STOP);
   put_all(queue, threshold, THRESHOLD_STEPS);
@@ -274,14 +290,16 @@ int fpga_queue_capture_start(struct FpgaQueue* queue, uint8_t rate_index, int16_
       rate_index <= RATE_INDEX_FASTEST ? (uint16_t)(RATE_INDEX_FASTEST - rate_index) : 0u);
   put(queue, FPGA_STEP_WRITE, REG_CHANNEL_COUNT, channel_count_code(channel_mask));
   put_channel_order(queue, channel_mask);
-  if (packed) put(queue, FPGA_STEP_WRITE, REG_PACK, packed);
-  if (packed) {
-    put_all(queue, kPackedLook, COUNT(kPackedLook));
-  } else {
-    put_all(queue, kCaptureLook, COUNT(kCaptureLook));
-  }
+  put(queue, FPGA_STEP_WRITE, REG_KEPT_BLOCKS, kept_blocks);
+  put_all(queue, kCaptureLook, COUNT(kCaptureLook));
+  put(queue, FPGA_STEP_DATA_START, 0, kept_blocks);
   put_all(queue, kStartEnd, COUNT(kStartEnd));
   return 0;
+}
+
+int fpga_capture_supported(uint8_t rate_index, uint16_t channel_mask) {
+  if (rate_index > RATE_INDEX_FASTEST) return 0;
+  return selected_lanes(channel_mask) <= 2u * kSampleSpacingNsOfRateCode[RATE_INDEX_FASTEST - rate_index];
 }
 
 void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const struct FpgaPort* port) {
@@ -299,7 +317,7 @@ void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const 
         if (port->write(step.reg, step.value) != 0) port->write(step.reg, step.value);
         break;
       case FPGA_STEP_DATA_START:
-        port->start_data();
+        port->start_data(step.value);
         break;
       case FPGA_STEP_DATA_STOP:
         port->stop_data();

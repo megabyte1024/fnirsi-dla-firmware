@@ -17,7 +17,7 @@ from pathlib import Path
 DEFAULT_PDS_BIN = Path("C:/pango/PDS_2022.2-SP3/bin")
 TOP_MODULE = "dla16_top"
 IMAGE_MARK = b"megabyte DLA16 FPGA"
-PLACEMENT_SEEDS = (None, 2, 3, 4, 5, 6, 7, 8)
+PLACEMENT_SEEDS = (5, 2, 3, 4, None, 6, 7, 8)
 TIMING_MET = "All Constraints Met."
 TIMING_VIOLATED = "Slack (VIOLATED)"
 GRAY_POINTER_BUSES = (("u_fifo/write_gray", "u_fifo/write_gray_sync0"), ("u_fifo/read_gray", "u_fifo/read_gray_sync0"),
@@ -186,11 +186,11 @@ def physical_cores(repo: Path) -> int:
 
 def build_script(fpga: Path, seed: int | None = None) -> str:
     designs = "".join(f'add_design "{path.as_posix()}"\n' for path in sorted((fpga / "rtl").glob("*.v")))
-    placement = "pnr\n" if seed is None else f"pnr -gplace_seed {seed}\n"
+    placement = "pnr -mode performance -plc_decongestion 4 -dc_duplication TRUE" + ("" if seed is None else f" -gplace_seed {seed}") + "\n"
     return (f'{designs}add_constraint "{(fpga / "constraints" / "dla16.fdc").as_posix()}"\n'
             "set_arch -family Logos -device PGL22G -speedgrade -6 -package MBG324\n"
             f"compile -top_module {TOP_MODULE}\n"
-            "synthesize -ads\n"
+            "synthesize -ads -fanout_guide 200\n"
             "dev_map\n"
             f"{placement}"
             "report_timing\n"

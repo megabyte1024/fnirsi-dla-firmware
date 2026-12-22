@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module bank_pll (
     input  wire clk_in,
     output wire clk_out,

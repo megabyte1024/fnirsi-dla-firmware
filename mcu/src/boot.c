@@ -3,6 +3,7 @@
  */
 
 #include "boot_protocol.h"
+#include "delay.h"
 #include "flash.h"
 #include "settings.h"
 #include "spi_flash.h"
@@ -42,6 +43,10 @@ int main(void) {
     const uintptr_t entry = BOOT_APP_ADDRESS;
     ((void (*)(void))entry)();
   }
+  clock_init();
   usb2_init();
-  for (;;) usb2_poll(handle);
+  for (;;) {
+    usb2_poll(handle);
+    if (boot_should_leave_unused(&update, &kHardware, usb2_configured(), clock_now_ms())) restart();
+  }
 }

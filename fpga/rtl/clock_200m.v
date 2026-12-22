@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module clock_200m (
     input  wire clk_50m,
     output wire clk_200m,

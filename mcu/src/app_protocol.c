@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "data_path.h"
 #include "fpga_steps.h"
 
 #define COMMAND_MARK 0x0Au
@@ -28,16 +29,17 @@
 #define PARAMETERS_THRESHOLD 10u
 #define PARAMETERS_BYTES 12u
 #define START_CHANNEL_MASK 1u
-#define START_BYTES 3u
 #define START_PACKED 3u
+#define START_KEPT_BLOCKS 4u
+#define START_BYTES 6u
 #define START_PACKED_BIT 0x01u
-#define START_SHORT_FORM_BIT 0x02u
-#define START_LAG_MASK_BIT 0x04u
+#define START_COMPRESS_BIT 0x08u
 #define FRAME_PWM 0x17u
 #define FRAME_EXIT 0x18u
 #define FRAME_THRESHOLD 0x19u
 #define DEVICE_DATA_BYTES 19u
 #define DEVICE_DATA_GENERATION 7u
+#define DEVICE_DATA_USB3 3u
 #define DEVICE_DATA_NAME 13u
 
 static uint16_t device_data(const struct AppHardware* hardware, uint8_t* reply) {
@@ -46,7 +48,7 @@ static uint16_t device_data(const struct AppHardware* hardware, uint8_t* reply) 
   uint16_t i;
   if (hardware->model != MODEL_DL16 && hardware->model != MODEL_DL32) return APP_REPLY_BYTES;
   for (i = 0; i < DEVICE_DATA_BYTES; ++i) reply[i] = kTemplate[i];
-  reply[DEVICE_DATA_GENERATION] = hardware->usb_generation();
+  reply[DEVICE_DATA_GENERATION] = DEVICE_DATA_USB3;
   if (hardware->model == MODEL_DL32) {
     reply[DEVICE_DATA_NAME + 2] = '3';
     reply[DEVICE_DATA_NAME + 3] = '2';
@@ -66,38 +68,68 @@ static void put_little_endian(uint8_t* bytes, uint64_t value, uint8_t count) {
   for (i = 0; i < count; ++i) bytes[i] = (uint8_t)(value >> (8u * i));
 }
 
-static uint16_t stream_halt(const struct AppHardware* hardware, uint8_t* reply) {
-  struct AppStreamState stream = {0, 0, 0, 0};
+static uint16_t stream_state(const struct AppHardware* hardware, uint8_t* reply) {
+  enum { kFaultAt = 16 };
+  struct AppStreamState stream = {0, 0};
   hardware->stream_state(&stream);
-  reply_status(reply, APP_CMD_STREAM_HALT, 1);
+  memset(reply, 0, APP_REPLY_BYTES);
+  reply_status(reply, APP_CMD_STREAM_STATE, 1);
   reply[3] = stream.fault;
-  put_little_endian(reply + 4, stream.halts, 4);
-  put_little_endian(reply + 8, stream.halt_position, 8);
-  put_little_endian(reply + 16, stream.fault_at, 8);
+  put_little_endian(reply + kFaultAt, stream.fault_at, 8);
   return APP_REPLY_BYTES;
 }
 
-uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request, uint16_t max_length,
-                            uint8_t* reply) {
+uint16_t app_resume_reply(const struct DataBlocks* blocks, uint8_t* reply) {
+  memset(reply, 0, APP_REPLY_BYTES);
+  reply_status(reply, APP_CMD_RESUME, blocks->refused == DATA_REFUSED_NONE ? 1u : 0u);
+  reply[3] = blocks->refused;
+  put_little_endian(reply + 4, blocks->block, 4);
+  put_little_endian(reply + 8, blocks->oldest_held, 4);
+  put_little_endian(reply + 12, blocks->sent, 4);
+  return APP_REPLY_BYTES;
+}
+
+uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index,
+                            uint16_t max_length, uint8_t* reply) {
   uint8_t full[APP_REPLY_BYTES];
   const uint16_t length = max_length < APP_VENDOR_REPLY_BYTES ? max_length : (uint16_t)APP_VENDOR_REPLY_BYTES;
-  if (length == 0) return 0;
-  if (request == APP_CMD_STREAM_STOP) {
-    enum { kStopConfirmBytes = 4 };
-    hardware->stop_data();
-    reply_status(full, APP_CMD_STREAM_STOP, fpga_queue_stop(hardware->fpga_queue) == 0 ? 1u : 0u);
-    full[3] = 0;
-    const uint16_t confirmed = length < kStopConfirmBytes ? length : (uint16_t)kStopConfirmBytes;
-    memcpy(reply, full, confirmed);
-    return confirmed;
-  }
-  if (request != APP_CMD_STREAM_HALT) return 0;
-  stream_halt(hardware, full);
+  (void)value;
+  (void)index;
+  if (length == 0 || request != APP_CMD_STREAM_STATE) return 0;
+  stream_state(hardware, full);
   memcpy(reply, full, length);
   return length;
 }
 
+int app_vendor_command(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index) {
+  (void)value;
+  (void)index;
+  if (request != APP_CMD_STREAM_STOP) return 0;
+  hardware->stop_data();
+  return fpga_queue_stop(hardware->fpga_queue) == 0;
+}
+
 static uint16_t little_endian16(const uint8_t* bytes) { return (uint16_t)(bytes[0] | (bytes[1] << 8)); }
+
+static uint32_t little_endian32(const uint8_t* bytes) {
+  return (uint32_t)little_endian16(bytes) | ((uint32_t)little_endian16(bytes + 2) << 16);
+}
+
+static uint16_t refuse_short(uint8_t command, uint8_t* reply) {
+  reply_status(reply, command, 0);
+  reply[3] = APP_FPGA_BAD_LENGTH;
+  return APP_REPLY_BYTES;
+}
+
+static uint16_t resume(const struct AppHardware* hardware, const uint8_t* command, uint16_t length,
+                       uint8_t* reply) {
+  struct DataBlocks blocks = {DATA_REFUSED_NONE, 0, 0, 0};
+  if (length < 6) return refuse_short(APP_CMD_RESUME, reply);
+  blocks.block = little_endian32(command + 2);
+  blocks.refused = hardware->ask_resume(blocks.block);
+  if (blocks.refused == DATA_REFUSED_NONE) return 0;
+  return app_resume_reply(&blocks, reply);
+}
 
 static uint16_t reply_fpga(uint8_t* reply, uint8_t command, int result) {
   reply_status(reply, command, result == 0 ? 1u : 0u);
@@ -118,25 +150,16 @@ static uint16_t fpga_write(const struct AppHardware* hardware, const uint8_t* co
 
 static uint16_t fpga_read(const struct AppHardware* hardware, const uint8_t* command, uint16_t length,
                           uint8_t* reply) {
-  struct AppFpgaReply answer = {0, 0, 0, 0};
+  uint32_t word = 0;
   int result;
   if (length < 4) {
     reply_status(reply, APP_CMD_FPGA_READ, 0);
     reply[3] = APP_FPGA_BAD_LENGTH;
     return APP_REPLY_BYTES;
   }
-  result = hardware->fpga_read(little_endian16(command + 2), &answer);
+  result = hardware->fpga_read(little_endian16(command + 2), &word);
   reply_fpga(reply, APP_CMD_FPGA_READ, result);
-  if (result != 0) return APP_REPLY_BYTES;
-  reply[4] = (uint8_t)answer.word;
-  reply[5] = (uint8_t)(answer.word >> 8);
-  reply[6] = (uint8_t)(answer.word >> 16);
-  reply[7] = (uint8_t)(answer.word >> 24);
-  reply[8] = answer.status;
-  reply[9] = (uint8_t)answer.length0;
-  reply[10] = (uint8_t)(answer.length0 >> 8);
-  reply[11] = (uint8_t)answer.length1;
-  reply[12] = (uint8_t)(answer.length1 >> 8);
+  if (result == 0) put_little_endian(reply + 4, word, 4);
   return APP_REPLY_BYTES;
 }
 
@@ -150,6 +173,26 @@ static void note_threshold(struct AppState* state, int16_t centivolts) {
 }
 
 void app_forget_threshold(struct AppState* state) { state->threshold_applied = 0; }
+
+int app_take_usb_drop(struct AppState* state, struct AppUsbDrop* drop) {
+  *drop = state->usb_drop;
+  memset(&state->usb_drop, 0, sizeof state->usb_drop);
+  return drop->milliseconds != 0u;
+}
+
+static uint16_t usb_drop(struct AppState* state, const uint8_t* command, uint16_t length, uint8_t* reply) {
+  const uint16_t milliseconds = length < 4 ? 0u : little_endian16(command + 2);
+  const uint16_t delay_ms = length < 6 ? 0u : little_endian16(command + 4);
+  const int accepted = milliseconds >= 1u && milliseconds <= APP_USB_DROP_MAX_MS;
+  if (accepted) {
+    state->usb_drop.milliseconds = milliseconds;
+    state->usb_drop.delay_ms = delay_ms;
+  }
+  reply_status(reply, APP_CMD_USB_DROP, accepted ? 1u : 0u);
+  put_little_endian(reply + 4, milliseconds, 2);
+  put_little_endian(reply + 6, delay_ms, 2);
+  return APP_REPLY_BYTES;
+}
 
 static void handle_frame(struct AppState* state, const struct AppHardware* hardware, const uint8_t* packet,
                          uint16_t length) {
@@ -168,15 +211,17 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
       break;
     case FRAME_START:
       if (payload_length >= START_BYTES) {
-        const uint8_t asked = payload_length > START_PACKED ? payload[START_PACKED] : 0u;
-        const uint8_t packed = (asked & START_PACKED_BIT) != 0u
-                                   ? (uint8_t)(asked & (START_PACKED_BIT | START_SHORT_FORM_BIT | START_LAG_MASK_BIT))
-                                   : 0u;
-        if (hardware->usb_generation() != 3u) {
-          hardware->fault_no_usb3();
+        const uint8_t asked = payload[START_PACKED];
+        const uint16_t channel_mask = little_endian16(payload + START_CHANNEL_MASK);
+        if ((asked & (START_PACKED_BIT | START_COMPRESS_BIT)) != 0u) {
+          hardware->fault_start(DATA_FAULT_PACKED_UNSUPPORTED);
+          ++state->starts_refused;
+        } else if (!fpga_capture_supported(state->rate_index, channel_mask)) {
+          hardware->fault_start(DATA_FAULT_RATE_UNSUPPORTED);
           ++state->starts_refused;
         } else if (fpga_queue_capture_start(hardware->fpga_queue, state->rate_index, state->centivolts,
-                                            little_endian16(payload + START_CHANNEL_MASK), packed) != 0) {
+                                            channel_mask,
+                                            little_endian16(payload + START_KEPT_BLOCKS)) != 0) {
           ++state->starts_refused;
         } else {
           note_threshold(state, state->centivolts);
@@ -239,9 +284,6 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
     case CMD_RESET:
       hardware->reset();
       return 0;
-    case APP_CMD_STOP_FEEDING_WATCHDOG:
-      state->stop_feeding_watchdog = 1;
-      return reply_status(reply, APP_CMD_STOP_FEEDING_WATCHDOG, 1);
     case CMD_STATUS_LIGHT:
       if (length > 2 && command[2] == 1) fpga_queue_ready(hardware->fpga_queue);
       return 0;
@@ -249,11 +291,12 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
       return fpga_write(hardware, command, length, reply);
     case APP_CMD_FPGA_READ:
       return fpga_read(hardware, command, length, reply);
-    case APP_CMD_STREAM_HALT:
-      return stream_halt(hardware, reply);
-    case APP_CMD_FPGA_PULSE_PB23:
-      hardware->fpga_pulse_pb23();
-      return reply_status(reply, APP_CMD_FPGA_PULSE_PB23, 1);
+    case APP_CMD_STREAM_STATE:
+      return stream_state(hardware, reply);
+    case APP_CMD_RESUME:
+      return resume(hardware, command, length, reply);
+    case APP_CMD_USB_DROP:
+      return usb_drop(state, command, length, reply);
     default:
       return 0;
   }
@@ -261,16 +304,15 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
 
 int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_configured) {
   if (usb_configured) state->usb_was_configured = 1;
-  if (state->stop_feeding_watchdog) return 0;
   return state->usb_was_configured || uptime_ms < APP_WATCHDOG_GRACE_MS;
 }
 
-void app_usb_reset(const struct AppHardware* hardware) {
-  hardware->stop_data();
-  fpga_queue_stop(hardware->fpga_queue);
-}
+void app_usb_reset(const struct AppHardware* hardware) { hardware->hold_data(); }
 
-int app_usb3_should_give_up(struct AppState* state, uint32_t uptime_ms, int usb3_link_up) {
+
+int app_usb3_should_retry(struct AppState* state, uint32_t uptime_ms, int usb3_link_up) {
   if (usb3_link_up) state->usb3_link_was_up = 1;
-  return !state->usb3_link_was_up && uptime_ms >= APP_USB3_WAIT_MS;
+  if (state->usb3_link_was_up || uptime_ms / APP_USB3_WAIT_MS <= state->usb3_tries) return 0;
+  state->usb3_tries = uptime_ms / APP_USB3_WAIT_MS;
+  return 1;
 }

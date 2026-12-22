@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module adc_monitor (
     input  wire        clk,
     input  wire [7:0]  address,

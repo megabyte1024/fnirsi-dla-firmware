@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: MIT
  */
 
+`timescale 1 ns / 1 ps
+
 module hspi_link (
     input  wire        clk,
     input  wire        mcu_request,
@@ -22,16 +24,15 @@ module hspi_link (
     input  wire        stream_block_flag,
     input  wire        stream_block_memory_flag,
     input  wire [10:0] stream_block_words,
-    input  wire        stream_framed,
-    input  wire        stream_short_form,
-    input  wire        stream_lag_mode,
-    input  wire        stream_ordered,
     input  wire [31:0] stream_word,
     output wire        stream_take,
     output reg         stream_block_sent = 1'b0,
     output reg         stream_flag_sent = 1'b0,
     output reg         stream_fault = 1'b0,
     output reg  [15:0] stream_blocks = 16'd0,
+    output reg  [15:0] blocks_sent = 16'd0,
+    output reg  [15:0] stray_acks = 16'd0,
+    output wire        link_idle,
     output reg  [15:0] good_packets = 16'd0,
     output reg  [15:0] bad_packets = 16'd0,
     output reg  [2:0]  bad_words = 3'd0,
@@ -47,17 +48,13 @@ module hspi_link (
                    ACK_RELEASE = 5'd6, REPLY_REQUEST = 5'd7, REPLY_SETTLE = 5'd8, REPLY_HEADER = 5'd9,
                    REPLY_DATA = 5'd10, REPLY_CRC = 5'd11, REPLY_END = 5'd12, REPLY_RELEASE = 5'd13,
                    SEND_REQUEST = 5'd14, SEND_SETTLE = 5'd15, SEND_DATA = 5'd16, SEND_CRC = 5'd17, SEND_LAST = 5'd18,
-                   SEND_END = 5'd19, SEND_RELEASE = 5'd20;
+                   SEND_END = 5'd19, SEND_RELEASE = 5'd20, CHECK_PREPARE = 5'd21;
   localparam [31:0] ACK_CODE = 32'h0000_00F0;
   localparam [31:0] CRC_START = 32'hFFFF_FFFF;
   localparam [1:0] WORDS_ACK = 2'd1, WORDS_REGISTER = 2'd3;
   localparam [2:0] SETTLE_CLOCKS = 3'd7;
   localparam [9:0] LAST_BLOCK_WORD = 10'd1023;
   localparam [19:0] ACK_TIMEOUT_CLOCKS = 20'hFFFFF;
-  localparam [15:0] FRAME_MARK = 16'h5AC0;
-  localparam [15:0] SHORT_FORM_MARK = 16'h5AC1;
-  localparam [15:0] LAG_MARK = 16'h5AC2;
-  localparam [15:0] LAG_SHORT_FORM_MARK = 16'h5AC3;
   localparam [15:0] ORDERED_MARK = 16'h5AC4;
 
   function [31:0] crc_next(input [31:0] crc, input [31:0] word);
@@ -77,6 +74,8 @@ module hspi_link (
   reg [31:0] bus_q = 32'd0;
 
   reg [4:0]  state = IDLE;
+  reg        ack_received = 1'b0;
+  reg        register_received = 1'b0;
   reg [31:0] crc = CRC_START;
   reg [31:0] tx_crc = CRC_START;
   reg [31:0] previous = 32'd0;
@@ -97,7 +96,6 @@ module hspi_link (
   reg [9:0]  block_word = 10'd0;
   reg        block_flagged = 1'b0;
   reg [10:0] block_real_words = 11'd0;
-  reg        block_framed = 1'b0;
   reg        take_now = 1'b0;
 
   wire [31:0] reply_header = {2'b00, sequence, 26'd0};
@@ -108,6 +106,7 @@ module hspi_link (
   wire [31:0] tx_crc_next = crc_next(tx_crc, bus_out);
 
   assign stream_take = take_now;
+  assign link_idle = state == IDLE && !block_unacknowledged;
 
   always @(posedge clk) begin
     request_q <= mcu_request;
@@ -160,12 +159,18 @@ module hspi_link (
         end
         if (!request_q) begin
           fpga_ready <= 1'b0;
-          state <= CHECK;
+          state <= CHECK_PREPARE;
         end
       end
 
+      CHECK_PREPARE: begin
+        ack_received <= !too_long && words == WORDS_ACK && previous[7:0] == ACK_CODE[7:0];
+        register_received <= !too_long && words == WORDS_REGISTER && ~crc == previous;
+        state <= CHECK;
+      end
+
       CHECK: begin
-        if (!too_long && words == WORDS_ACK && previous[7:0] == ACK_CODE[7:0]) begin
+        if (ack_received) begin
           if (block_unacknowledged) begin
             block_unacknowledged <= 1'b0;
             block_sequence <= block_sequence + 4'd1;
@@ -174,9 +179,11 @@ module hspi_link (
           end else if (reply_unacknowledged) begin
             reply_unacknowledged <= 1'b0;
             sequence <= sequence + 4'd1;
+          end else begin
+            stray_acks <= stray_acks + 16'd1;
           end
           state <= IDLE;
-        end else if (!too_long && words == WORDS_REGISTER && ~crc == previous) begin
+        end else if (register_received) begin
           good_packets <= good_packets + 16'd1;
           access_register <= payload[31:16];
           write_value <= payload[15:0];
@@ -287,10 +294,9 @@ module hspi_link (
         if (settle == 3'd0) begin
           bus_drive <= 1'b1;
           bus_out <= block_header;
-          block_flagged <= stream_block_flag;
+          block_flagged <= stream_block_flag || stream_block_memory_flag;
           block_real_words <= stream_block_words;
-          block_framed <= stream_framed;
-          take_now <= !stream_framed && stream_block_words != 11'd0;
+          take_now <= 1'b0;
           fpga_valid <= 1'b1;
           tx_crc <= CRC_START;
           block_word <= 10'd0;
@@ -300,16 +306,11 @@ module hspi_link (
         end
 
       SEND_DATA: begin
-        bus_out <= block_framed && block_word == 10'd0 ?
-                     {stream_ordered ? ORDERED_MARK :
-                      stream_lag_mode ? (stream_short_form ? LAG_SHORT_FORM_MARK : LAG_MARK)
-                                      : (stream_short_form ? SHORT_FORM_MARK : FRAME_MARK), 5'd0, block_real_words} :
+        bus_out <= block_word == 10'd0 ? {ORDERED_MARK, 5'd0, block_real_words} :
                    take_now ? stream_word : 32'd0;
         tx_crc <= tx_crc_next;
         block_word <= block_word + 10'd1;
-        take_now <= block_word != LAST_BLOCK_WORD &&
-                    (block_framed ? {1'b0, block_word} + 11'd1 <= block_real_words
-                                  : {1'b0, block_word} + 11'd1 < block_real_words);
+        take_now <= block_word != LAST_BLOCK_WORD && !block_flagged;
         if (block_word == LAST_BLOCK_WORD) state <= SEND_CRC;
       end
 
@@ -328,6 +329,7 @@ module hspi_link (
         fpga_request <= 1'b0;
         block_unacknowledged <= 1'b1;
         stream_block_sent <= 1'b1;
+        blocks_sent <= blocks_sent + 16'd1;
         stream_flag_sent <= block_flagged;
         ack_wait <= 20'd0;
         state <= SEND_RELEASE;

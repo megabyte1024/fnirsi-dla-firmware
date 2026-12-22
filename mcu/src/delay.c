@@ -37,6 +37,8 @@ uint32_t clock_now_ms(void) {
   return now_ms;
 }
 
+uint32_t clock_now_ticks(void) { return R32_STK_CNTL; }
+
 void delay_us(uint32_t microseconds) {
   const uint32_t start = R32_STK_CNTL;
   const uint32_t ticks = microseconds * kSysTickTicksPerMicrosecond;

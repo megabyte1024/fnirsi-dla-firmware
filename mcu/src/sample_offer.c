@@ -18,9 +18,4 @@ int sample_offer_done(struct SampleOffer* offer, uint32_t control_now, uint8_t* 
   return 1;
 }
 
-void sample_offer_clear(struct SampleOffer* offer, uint32_t control_now, SampleOfferGiveBack give_back) {
-  uint8_t left;
-  if (sample_offer_done(offer, control_now, &left) && give_back != 0) give_back(left);
-}
-
 int sample_offer_armed(const struct SampleOffer* offer) { return offer->packets != 0; }

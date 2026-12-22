@@ -6,7 +6,9 @@ create_generated_clock -name {clk_ref} -source [get_ports {clk_50m_in}] [get_pin
 create_generated_clock -name {ioclk_r1} -source [get_ports {clk_50m_in}] [get_pins {u_fast.u_pll_r1.clk_out}] -master_clock {clk_50m} -multiply_by 10
 create_generated_clock -name {ioclk_r2} -source [get_ports {clk_50m_in}] [get_pins {u_fast.u_pll_r2.clk_out}] -master_clock {clk_50m} -multiply_by 10
 create_generated_clock -name {rclk} -source [get_ports {clk_50m_in}] [get_pins {u_fast.rclk}] -master_clock {clk_50m} -multiply_by 5 -divide_by 2
-set_clock_groups -name clock_domains -asynchronous -group [get_clocks {hspi_clk}] -group [get_clocks {clk_50m clk_200m clk_ref}] -group [get_clocks {ioclk_r1 ioclk_r2 rclk}]
+create_generated_clock -name {clk_core} -source [get_ports {clk_50m_in}] [get_pins {u_ring.u_phy.clk_core}] -master_clock {clk_50m} -multiply_by 4
+create_generated_clock -name {clk_mem} -source [get_ports {clk_50m_in}] [get_pins {u_ring.u_phy.u_mem_pll.CLKOUT0}] -master_clock {clk_50m} -multiply_by 8
+set_clock_groups -name clock_domains -asynchronous -group [get_clocks {hspi_clk}] -group [get_clocks {clk_50m clk_200m clk_ref}] -group [get_clocks {ioclk_r1 ioclk_r2 rclk}] -group [get_clocks {clk_mem clk_core}]
 define_attribute {n:hspi_clk_in} {PAP_CLOCK_DEDICATED_ROUTE} {FALSE}
 define_attribute {p:clk_50m_in} {PAP_IO_DIRECTION} {INPUT}
 define_attribute {p:clk_50m_in} {PAP_IO_LOC} {B15}
@@ -723,39 +725,17 @@ define_attribute {p:ddr_dq[15]} {PAP_IO_DDR_TERM_MODE} {ON}
 define_attribute {p:ddr_dqs_p[0]} {PAP_IO_DIRECTION} {INOUT}
 define_attribute {p:ddr_dqs_p[0]} {PAP_IO_LOC} {N6}
 define_attribute {p:ddr_dqs_p[0]} {PAP_IO_VCCIO} {1.5}
-define_attribute {p:ddr_dqs_p[0]} {PAP_IO_STANDARD} {SSTL15_I}
+define_attribute {p:ddr_dqs_p[0]} {PAP_IO_STANDARD} {SSTL15D_I}
 define_attribute {p:ddr_dqs_p[0]} {PAP_IO_DRIVE} {7.5}
 define_attribute {p:ddr_dqs_p[0]} {PAP_IO_SLEW} {FAST}
-define_attribute {p:ddr_dqs_p[0]} {PAP_IO_VREF_MODE} {IN}
-define_attribute {p:ddr_dqs_p[0]} {PAP_IO_VREF_MODE_VALUE} {0.5}
 define_attribute {p:ddr_dqs_p[0]} {PAP_IO_DDR_TERM_MODE} {ON}
 define_attribute {p:ddr_dqs_p[1]} {PAP_IO_DIRECTION} {INOUT}
 define_attribute {p:ddr_dqs_p[1]} {PAP_IO_LOC} {U8}
 define_attribute {p:ddr_dqs_p[1]} {PAP_IO_VCCIO} {1.5}
-define_attribute {p:ddr_dqs_p[1]} {PAP_IO_STANDARD} {SSTL15_I}
+define_attribute {p:ddr_dqs_p[1]} {PAP_IO_STANDARD} {SSTL15D_I}
 define_attribute {p:ddr_dqs_p[1]} {PAP_IO_DRIVE} {7.5}
 define_attribute {p:ddr_dqs_p[1]} {PAP_IO_SLEW} {FAST}
-define_attribute {p:ddr_dqs_p[1]} {PAP_IO_VREF_MODE} {IN}
-define_attribute {p:ddr_dqs_p[1]} {PAP_IO_VREF_MODE_VALUE} {0.5}
 define_attribute {p:ddr_dqs_p[1]} {PAP_IO_DDR_TERM_MODE} {ON}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_DIRECTION} {INOUT}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_LOC} {N7}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_VCCIO} {1.5}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_STANDARD} {SSTL15_I}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_DRIVE} {7.5}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_SLEW} {FAST}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_VREF_MODE} {IN}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_VREF_MODE_VALUE} {0.5}
-define_attribute {p:ddr_dqs_n[0]} {PAP_IO_DDR_TERM_MODE} {ON}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_DIRECTION} {INOUT}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_LOC} {V8}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_VCCIO} {1.5}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_STANDARD} {SSTL15_I}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_DRIVE} {7.5}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_SLEW} {FAST}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_VREF_MODE} {IN}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_VREF_MODE_VALUE} {0.5}
-define_attribute {p:ddr_dqs_n[1]} {PAP_IO_DDR_TERM_MODE} {ON}
 define_attribute {p:ddr_dm[0]} {PAP_IO_DIRECTION} {OUTPUT}
 define_attribute {p:ddr_dm[0]} {PAP_IO_LOC} {R8}
 define_attribute {p:ddr_dm[0]} {PAP_IO_VCCIO} {1.5}
@@ -813,12 +793,6 @@ define_attribute {p:ddr_reset_n} {PAP_IO_SLEW} {FAST}
 define_attribute {p:ddr_ck_p} {PAP_IO_DIRECTION} {OUTPUT}
 define_attribute {p:ddr_ck_p} {PAP_IO_LOC} {U3}
 define_attribute {p:ddr_ck_p} {PAP_IO_VCCIO} {1.5}
-define_attribute {p:ddr_ck_p} {PAP_IO_STANDARD} {SSTL15_I}
+define_attribute {p:ddr_ck_p} {PAP_IO_STANDARD} {SSTL15D_I}
 define_attribute {p:ddr_ck_p} {PAP_IO_DRIVE} {7.5}
 define_attribute {p:ddr_ck_p} {PAP_IO_SLEW} {FAST}
-define_attribute {p:ddr_ck_n} {PAP_IO_DIRECTION} {OUTPUT}
-define_attribute {p:ddr_ck_n} {PAP_IO_LOC} {V3}
-define_attribute {p:ddr_ck_n} {PAP_IO_VCCIO} {1.5}
-define_attribute {p:ddr_ck_n} {PAP_IO_STANDARD} {SSTL15_I}
-define_attribute {p:ddr_ck_n} {PAP_IO_DRIVE} {7.5}
-define_attribute {p:ddr_ck_n} {PAP_IO_SLEW} {FAST}

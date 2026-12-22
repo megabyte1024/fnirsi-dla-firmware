@@ -9,6 +9,7 @@
 
 void clock_init(void);
 uint32_t clock_now_ms(void);
+uint32_t clock_now_ticks(void);
 void delay_us(uint32_t microseconds);
 void delay_ms(uint32_t milliseconds);
 

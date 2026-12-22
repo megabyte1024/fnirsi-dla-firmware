@@ -85,7 +85,7 @@ Common to every platform:
 - CMake 3.30 or newer and Ninja. KDE neon's own CMake is new enough; Ubuntu 24.04's own `cmake` package (3.28) is not,
   there install a newer one, for example with `sudo snap install cmake --classic`
 - xPack GNU RISC-V Embedded GCC (built and tested with 15.2.0), its `bin` folder on `PATH`
-- Git, to fetch the two USB library submodules in `third_party/`
+- Git, to clone the repository
 - Python 3.10 or newer, to install the firmware on the analyzer (packages: see "Install")
 
 ## How to compile
@@ -101,7 +101,6 @@ Linux and macOS:
 ```sh
 git clone https://github.com/megabyte1024/fnirsi-dla-firmware.git
 cd fnirsi-dla-firmware
-git submodule update --init
 cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/riscv-none-elf.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
@@ -111,7 +110,6 @@ Windows, Command Prompt:
 ```bat
 git clone https://github.com/megabyte1024/fnirsi-dla-firmware.git
 cd fnirsi-dla-firmware
-git submodule update --init
 cmake -S . -B build -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/riscv-none-elf.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ```
@@ -121,14 +119,9 @@ Windows, PowerShell:
 ```powershell
 git clone https://github.com/megabyte1024/fnirsi-dla-firmware.git
 cd fnirsi-dla-firmware
-git submodule update --init
 cmake -S . -B build -G Ninja "-DCMAKE_TOOLCHAIN_FILE=cmake/riscv-none-elf.cmake" "-DCMAKE_BUILD_TYPE=Release"
 cmake --build build
 ```
-
-In an existing clone run only `git submodule update --init`. Do not add `--recursive` (neither to `git clone` nor to
-`git submodule update`): it also fetches test repositories of the libraries, which the build does not need, and one of
-them can only be fetched over SSH with GitHub key.
 
 #### Result
 
@@ -353,6 +346,9 @@ On an analyzer that has project bootloader, the bootloader installer puts the bo
 example a newer one. The build makes `build/dla16_installer.bin` next to the bootloader and the firmware. Do not unplug
 the analyzer while the script runs.
 
+If the analyzer shows up as bootloader after the computer was switched on, a newer bootloader helps: it starts the
+firmware by itself 10 seconds after the computer has found the analyzer.
+
 1. Install the installer like MCU firmware:
 
    ```
@@ -419,14 +415,13 @@ bootloader with the case open (see "Optional: project bootloader with case open"
 - `fpga/`: FPGA design for the analyzer's Pango PGL22G (see `fpga/README.md`).
 - `tools/`: install scripts `dla16_flash.py` and `dla16_pack.py`.
 - `cmake/`: toolchain file and build job limit.
-- `third_party/`: the two USB libraries (git submodules), the patch the build applies to one of them and the
-  third-party licence texts (`third_party/licenses/`).
+- `third_party/`: notice on third-party code (`third_party/README.md`) and its licence texts (`third_party/licenses/`).
 
 ## Licence
 
-The firmware, the bootloader and the scripts are MIT licensed (`LICENSE`). The libraries in `third_party/`
-(`wch-ch56x-lib` and `wch-ch56x-bsp`, from the HydraUSB3 project) keep their Apache-2.0 licence (see `third_party/README.md`).
+The firmware, the bootloader and the scripts are MIT licensed (`LICENSE`), except `mcu/src/usb3_link.c`: it is derived
+from `wch-ch56x-lib` of the HydraUSB3 project and keeps that library's Apache-2.0 licence (see `third_party/README.md`).
 The MCU firmware also contains `memcpy` from newlib, the C library of the RISC-V toolchain, under newlib's BSD-style
 licences.
-Binaries are distributed with the licence texts of both libraries and of newlib (`third_party/licenses/`) and with
+Binaries are distributed with the licence texts of `wch-ch56x-lib` and of newlib (`third_party/licenses/`) and with
 `third_party/README.md`.

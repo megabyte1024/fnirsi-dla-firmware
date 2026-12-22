@@ -13,7 +13,7 @@
 #define FPGA_STEP_DATA_START 2u
 #define FPGA_STEP_DATA_STOP 3u
 #define FPGA_STEP_PAUSE 4u
-#define FPGA_DESIGN_ID 0x0003u
+#define FPGA_DESIGN_ID 0x0008u
 #define FPGA_STOP_REPEAT_MS 20u
 
 struct FpgaStep {
@@ -32,7 +32,7 @@ struct FpgaPort {
   int (*write)(uint16_t reg, uint16_t value);
   int (*read)(uint16_t reg, uint16_t* value);
   uint32_t (*now_ms)(void);
-  void (*start_data)(void);
+  void (*start_data)(uint16_t kept_blocks);
   void (*stop_data)(void);
 };
 
@@ -55,7 +55,8 @@ int fpga_queue_threshold(struct FpgaQueue* queue, int16_t centivolts);
 int fpga_queue_pwm(struct FpgaQueue* queue, const uint8_t* payload, uint16_t length);
 uint32_t fpga_pwm_period_ticks(uint32_t frequency_hz);
 int fpga_queue_capture_start(struct FpgaQueue* queue, uint8_t rate_index, int16_t centivolts,
-                             uint16_t channel_mask, uint8_t packed);
+                             uint16_t channel_mask, uint16_t kept_blocks);
+int fpga_capture_supported(uint8_t rate_index, uint16_t channel_mask);
 
 void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const struct FpgaPort* port);
 
