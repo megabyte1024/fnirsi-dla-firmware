@@ -14,6 +14,8 @@
 #include "delay.h"
 #include "fpga_link.h"
 #include "interrupts.h"
+#include "little_endian.h"
+#include "uptime.h"
 #include "usb3.h"
 #include "blackbox.h"
 
@@ -21,9 +23,7 @@
 #define FLAG_RECEIVE_DONE 0x02u
 #define FLAG_FIFO_OVERFLOW 0x04u
 #define STATUS_ERRORS 0x06u
-#define STATUS_SEQUENCE_MISMATCH 0x04u
 #define RX_SEQUENCE_MASK 0x0Fu
-#define RX_TOGGLE 0x10u
 #define REG_REWIND_LOW 0xC7u
 #define REG_REWIND_HIGH 0xC8u
 #define BLACKBOX_REWIND 0x68u
@@ -41,12 +41,9 @@ static uint32_t blocks;
 static uint32_t status_errors;
 static uint32_t fifo_overflows;
 static uint32_t sequence_mismatches;
-static uint32_t pauses;
-static uint32_t resumes;
 static uint8_t first_bad_status;
 static uint16_t last_length0;
 static uint16_t last_length1;
-static uint8_t pb22;
 static uint32_t transfers;
 static uint32_t partial_takes;
 static uint64_t blocks_granted;
@@ -61,25 +58,6 @@ static uint32_t resume_since_ms;
 static struct DataBlocks resume_answer;
 
 uint8_t* data_link_ring(void) { return ring; }
-
-static void set_pb22(uint8_t level) {
-  if (level == pb22) return;
-  pb22 = level;
-  if (level) ++pauses;
-  blackbox_log(level ? 0x60u : 0x61u, (uint32_t)path.received);
-  blackbox_log(level ? 0x63u : 0x64u, R32_STK_CNTL);
-  if (level) {
-    blackbox_log(0x62u, (uint32_t)path.pending);
-    blackbox_log(0x65u, last_take_ticks);
-    blackbox_log(0x66u, (uint32_t)path.taken);
-  }
-  fpga_link_set_pb22(level);
-}
-
-static void reset_receive_sequence(void) {
-  if ((R8_HSPI_RX_SC & RX_TOGGLE) != 0) R8_HSPI_RX_SC = RX_TOGGLE;
-  R8_HSPI_RX_SC = 0;
-}
 
 static uint32_t blocks_outstanding(void) { return (uint32_t)blocks_granted - blocks; }
 
@@ -137,8 +115,6 @@ void data_link_fast_taken(void) {
   }
   if (path.fault != DATA_FAULT_NONE || !running) return;
   hold_while_usb_unconfigured();
-  if (data_path_resume(&path)) ++resumes;
-  set_pb22(path.paused);
   grant_blocks();
 }
 
@@ -153,9 +129,7 @@ static void advance(void) {
     blackbox_log(0x55, (uint32_t)path.taken);
   }
   hold_while_usb_unconfigured();
-  if (data_path_resume(&path)) ++resumes;
   offer_next();
-  set_pb22(path.paused);
   grant_blocks();
 }
 
@@ -192,26 +166,22 @@ void data_link_start(uint16_t kept_blocks) {
   path.kept_blocks = kept_blocks;
   R32_HSPI_RX_ADDR0 = address_of(rx0);
   R32_HSPI_RX_ADDR1 = address_of(rx1);
-  reset_receive_sequence();
+  fpga_link_clear_receive_sequence();
   R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE | FLAG_FIFO_OVERFLOW;
   last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
-  started_ms = clock_now_ms();
+  started_ms = uptime_ms();
   last_data_ms = started_ms;
   transfers_seen = 0;
   blocks = 0;
   status_errors = 0;
   fifo_overflows = 0;
   sequence_mismatches = 0;
-  pauses = 0;
-  resumes = 0;
   first_bad_status = 0;
   transfers = 0;
   partial_takes = 0;
   fault_logged = 0;
   resume_phase = kResumeNone;
   usb3_sample_reset(sample_done);
-  pb22 = 1;
-  set_pb22(0);
   running = 1;
   interrupts_enable_hspi();
 }
@@ -233,15 +203,8 @@ static int take_block(uint8_t status) {
     return 0;
   }
   if (status_ok) data_path_number(&path, block_number_at(data_path_landing(&path)));
-  const int result = data_path_block(&path, status_ok, &rx);
-  if (result == 1) {
+  if (data_path_block(&path, status_ok, &rx)) {
     R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
-  } else if (result == DATA_RX_RESTART) {
-    R32_HSPI_RX_ADDR0 = address_of(rx.offset0);
-    R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
-    reset_receive_sequence();
-    last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
-    return 0;
   } else if (path.block == 1) {
     R32_HSPI_RX_ADDR0 = address_of((path.window + DATA_WINDOW_BYTES) % DATA_RING_BYTES);
   }
@@ -249,13 +212,12 @@ static int take_block(uint8_t status) {
 }
 
 static void receive(void) {
-  const uint8_t status = R8_HSPI_RTX_STATUS;
-  const uint8_t sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
   R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE;
+  const uint8_t sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
+  const uint8_t status = R8_HSPI_RTX_STATUS;
   last_length0 = R16_HSPI_RX_LEN0;
   last_length1 = R16_HSPI_RX_LEN1;
   const uint8_t arrived = (uint8_t)((sequence - last_sequence) & RX_SEQUENCE_MASK);
-  if (arrived != 1u) ++sequence_mismatches;
   last_sequence = sequence;
   if ((status & STATUS_ERRORS) != 0) {
     ++status_errors;
@@ -263,7 +225,9 @@ static void receive(void) {
     take_block(status);
     return;
   }
-  if (arrived == 0u || arrived > DATA_BLOCKS_IN_FLIGHT) {
+  if (arrived == 0u) return;
+  if (arrived != 1u) ++sequence_mismatches;
+  if (arrived > DATA_BLOCKS_IN_FLIGHT) {
     ++blocks;
     data_path_fault(&path, DATA_FAULT_LOST_BLOCK);
     return;
@@ -291,30 +255,20 @@ void data_link_interrupt(void) {
   advance();
 }
 
-static void put32(uint8_t* bytes, uint32_t value) {
-  bytes[0] = (uint8_t)value;
-  bytes[1] = (uint8_t)(value >> 8);
-  bytes[2] = (uint8_t)(value >> 16);
-  bytes[3] = (uint8_t)(value >> 24);
-}
-
 void data_link_status(uint8_t* bytes) {
-  put32(bytes, (uint32_t)path.received);
-  put32(bytes + 4, (uint32_t)(path.received >> 32));
-  put32(bytes + 8, (uint32_t)path.taken);
-  put32(bytes + 12, blocks);
-  put32(bytes + 16, status_errors);
-  put32(bytes + 20, sequence_mismatches);
-  put32(bytes + 24, partial_takes);
-  put32(bytes + 28, pauses);
-  put32(bytes + 32, resumes);
-  put32(bytes + 36, started_ms);
-  put32(bytes + 40, transfers);
-  put32(bytes + 44, (uint32_t)path.fault_at);
+  put_little_endian32(bytes, (uint32_t)path.received);
+  put_little_endian32(bytes + 4, (uint32_t)(path.received >> 32));
+  put_little_endian32(bytes + 8, (uint32_t)path.taken);
+  put_little_endian32(bytes + 12, blocks);
+  put_little_endian32(bytes + 16, status_errors);
+  put_little_endian32(bytes + 20, sequence_mismatches);
+  put_little_endian32(bytes + 24, partial_takes);
+  put_little_endian32(bytes + 36, started_ms);
+  put_little_endian32(bytes + 40, transfers);
+  put_little_endian32(bytes + 44, (uint32_t)path.fault_at);
   bytes[48] = path.fault;
   bytes[49] = first_bad_status;
-  bytes[50] = (uint8_t)(running | path.stopped << 1 | path.restarts << 4);
-  bytes[51] = pb22;
+  bytes[50] = (uint8_t)(running | path.stopped << 1);
   bytes[52] = (uint8_t)last_length0;
   bytes[53] = (uint8_t)(last_length0 >> 8);
   bytes[54] = (uint8_t)last_length1;
@@ -331,20 +285,19 @@ void data_link_fault_start(uint8_t fault) {
   data_path_start(&path, &rx0, &rx1);
   data_path_fault(&path, fault);
   blackbox_log(0x50, path.fault);
+  last_data_ms = uptime_ms();
+  transfers_seen = transfers;
+  running = 1;
 }
 
 void data_link_stop(void) {
-  if (!running) {
-    usb3_sample_send(ring, 1, 0);
+  if (running && !path.stopped) {
+    data_path_stop(&path);
+    hold();
     return;
   }
-  if (path.stopped) {
-    send_end_marker_if_due();
-    return;
-  }
-  data_path_stop(&path);
-  set_pb22(path.paused);
-  hold();
+  if (!running) data_path_stop(&path);
+  send_end_marker_if_due();
 }
 
 void data_link_hold(void) { hold(); }
@@ -358,7 +311,7 @@ static int capture_running(void) { return running && !path.stopped && path.fault
 uint8_t data_link_ask_resume(uint32_t block) {
   if (resume_phase != kResumeNone) return DATA_REFUSED_BUSY;
   resume_phase = kResumeAsked;
-  resume_since_ms = clock_now_ms();
+  resume_since_ms = uptime_ms();
   resume_answer.block = block;
   hold();
   return DATA_REFUSED_NONE;
@@ -406,7 +359,7 @@ static void begin_resume(uint32_t now_ms) {
     return;
   }
   if (blocks_outstanding() != 0u) {
-    if ((uint32_t)(now_ms - resume_since_ms) >= DATA_RESUME_WAIT_MS) answer_resume(DATA_REFUSED_NO_BLOCKS);
+    if (now_ms - resume_since_ms >= DATA_RESUME_WAIT_MS) answer_resume(DATA_REFUSED_NO_BLOCKS);
     return;
   }
   const uint8_t refused = data_path_rewind_check(&path, block);
@@ -433,7 +386,7 @@ static void answer_with_first_block(uint32_t now_ms) {
     answer_resume(DATA_REFUSED_BY_FPGA);
   } else if (!capture_running()) {
     answer_resume(DATA_REFUSED_NOT_RUNNING);
-  } else if ((uint32_t)(now_ms - resume_since_ms) >= DATA_RESUME_WAIT_MS) {
+  } else if (now_ms - resume_since_ms >= DATA_RESUME_WAIT_MS) {
     answer_resume(DATA_REFUSED_NO_BLOCKS);
   }
 }
@@ -455,9 +408,13 @@ void data_link_poll(uint32_t now_ms) {
   if (transfers != transfers_seen) {
     transfers_seen = transfers;
     last_data_ms = now_ms;
-  } else if ((uint32_t)(now_ms - last_data_ms) >= DATA_IDLE_MARKER_MS && data_path_idle_marker_now(&path)) {
+  } else if (now_ms - last_data_ms >= DATA_IDLE_MARKER_MS && data_path_idle_marker_now(&path)) {
     usb3_sample_send(ring, 1, 0);
   }
+}
+
+int data_link_abandoned(uint32_t now_ms) {
+  return running && !path.stopped && now_ms - last_data_ms >= DATA_ABANDONED_MS;
 }
 
 int data_link_streaming(void) { return capture_running(); }

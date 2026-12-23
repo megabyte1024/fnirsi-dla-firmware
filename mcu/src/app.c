@@ -10,14 +10,16 @@
 #include "data_path.h"
 #include "delay.h"
 #include "flash.h"
-#include "interrupts.h"
 #include "fpga_link.h"
 #include "fpga_steps.h"
+#include "interrupts.h"
+#include "little_endian.h"
 #include "model.h"
 #include "settings.h"
 #include "stall_watch.h"
 #include "system.h"
 #include "uart.h"
+#include "uptime.h"
 #include "usb3.h"
 
 enum : uint8_t {
@@ -27,6 +29,7 @@ enum : uint8_t {
   kTestModeSampleEndpoint = 10,
   kTestModeFpgaQueue = 13,
   kTestModeResetKeep = 16,
+  kTestModeCrash = 17,
   kTestModePb24 = 20,
 };
 
@@ -35,6 +38,7 @@ enum : uint32_t {
   kUsbDropQuietMs = 100,
   kBlackboxUsbDropBegin = 0x5D,
   kBlackboxUsbDropEnd = 0x5E,
+  kBlackboxCaptureAbandoned = 0x5F,
 };
 
 static uint8_t model_kept_at_start;
@@ -47,38 +51,28 @@ static void restart(void) {
   software_reset();
 }
 
-static void log_register(const char* what, uint16_t reg, uint32_t value, int result) {
+static void print_failed_command(const char* what, uint16_t reg, uint32_t value, int result) {
   uart_write(what);
   uart_write_hex(reg, 4);
   uart_write(" ");
   uart_write_hex(value, 8);
-  if (result == 0) {
-    uart_write(" ok\r\n");
-    return;
-  }
   uart_write(" failed ");
   uart_write_hex((uint32_t)-result, 2);
   uart_write("\r\n");
-}
-
-static int fpga_write(uint16_t reg, uint16_t value) {
-  const int result = fpga_link_write(reg, value);
-  log_register("fpga w ", reg, value, result);
-  return result;
 }
 
 static int fpga_read(uint16_t reg, uint32_t* word) {
   struct FpgaLinkReply answer = {0, 0, 0, 0};
   const int result = fpga_link_read(reg, &answer);
   *word = answer.word;
-  log_register("fpga r ", reg, answer.word, result);
+  if (result != kFpgaLinkOk) print_failed_command("fpga r ", reg, answer.word, result);
   return result;
 }
 
-static int queued_write(uint16_t reg, uint16_t value) {
+static int fpga_write(uint16_t reg, uint16_t value) {
   const int result = fpga_link_write(reg, value);
-  if (result != 0) {
-    log_register("fpga w ", reg, value, result);
+  if (result != kFpgaLinkOk) {
+    print_failed_command("fpga w ", reg, value, result);
     blackbox_log(0x44, ((uint32_t)reg << 16) | value);
   }
   return result;
@@ -91,11 +85,17 @@ static int queued_read(uint16_t reg, uint16_t* value) {
   return 0;
 }
 
-static void start_data(uint16_t kept_blocks) { data_link_start(kept_blocks); }
+static struct AppState state;
+
+static void start_failed(void) {
+  data_link_fault_start(DATA_FAULT_SETTING_LOST);
+  app_forget_threshold(&state);
+}
 
 static struct FpgaQueue fpga_queue;
 static struct FpgaRunner fpga_runner;
-static const struct FpgaPort fpga_port = {queued_write, queued_read, clock_now_ms, start_data, data_link_stop};
+static const struct FpgaPort fpga_port = {fpga_write,      queued_read,    uptime_ms,
+                                          data_link_start, data_link_stop, start_failed};
 
 static struct AppHardware hardware = {
     .boot_selection = settings_boot_selection,
@@ -109,21 +109,11 @@ static struct AppHardware hardware = {
     .stream_state = data_link_stream_state,
     .fpga_runner = &fpga_runner,
     .fault_start = data_link_fault_start,
-    .hold_data = data_link_hold,
     .ask_resume = data_link_ask_resume,
 };
-static struct AppState state;
 static struct StallWatch stall_watch;
 static struct StallWatch give_way_watch;
 static struct StallWatch control_watch;
-
-
-static void put32(uint8_t* bytes, uint32_t value) {
-  bytes[0] = (uint8_t)value;
-  bytes[1] = (uint8_t)(value >> 8);
-  bytes[2] = (uint8_t)(value >> 16);
-  bytes[3] = (uint8_t)(value >> 24);
-}
 
 static uint16_t usb3_test(const uint8_t* command, uint16_t length, uint8_t* reply) {
   uint32_t values[4] = {0, 0, 0, 0};
@@ -135,16 +125,13 @@ static uint16_t usb3_test(const uint8_t* command, uint16_t length, uint8_t* repl
   reply[2] = mode;
   if (mode == kTestModeBlackbox) {
     const uint32_t first = length > 4 ? (uint32_t)(command[3] | (command[4] << 8)) : 0u;
-    reply[4] = (uint8_t)blackbox_count();
-    reply[5] = (uint8_t)(blackbox_count() >> 8);
-    reply[6] = (uint8_t)(blackbox_count() >> 16);
-    reply[7] = (uint8_t)(blackbox_count() >> 24);
+    put_little_endian32(reply + 4, blackbox_count());
     for (i = 0; i < 7; ++i) {
       uint32_t code = 0;
       uint32_t value = 0;
       blackbox_entry(first + i, &code, &value);
-      put32(reply + 8 + 8 * i, code);
-      put32(reply + 12 + 8 * i, value);
+      put_little_endian32(reply + 8 + 8 * i, code);
+      put_little_endian32(reply + 12 + 8 * i, value);
     }
     return APP_REPLY_BYTES;
   }
@@ -153,6 +140,14 @@ static uint16_t usb3_test(const uint8_t* command, uint16_t length, uint8_t* repl
     reply[5] = model_kept_over_reset();
     reply[6] = (uint8_t)reset_cause();
     reply[7] = hardware.model;
+    return APP_REPLY_BYTES;
+  }
+  if (mode == kTestModeCrash) {
+    struct BlackboxCrash crash = {0, 0, 0};
+    reply[3] = (uint8_t)blackbox_crash(&crash);
+    put_little_endian32(reply + 4, crash.cause);
+    put_little_endian32(reply + 8, crash.address);
+    put_little_endian32(reply + 12, crash.value);
     return APP_REPLY_BYTES;
   }
   if (mode == kTestModePb24) {
@@ -165,18 +160,18 @@ static uint16_t usb3_test(const uint8_t* command, uint16_t length, uint8_t* repl
   if (mode == kTestModeBlackboxClear) blackbox_clear();
   if (mode == kTestModeSampleEndpoint) usb3_sample_state(values);
   if (mode == kTestModeFpgaQueue) {
-    put32(reply + 4, fpga_queue.count);
-    put32(reply + 8, fpga_runner.waiting);
-    put32(reply + 12, fpga_runner.wait_ms);
-    put32(reply + 16, fpga_runner.wait_start_ms);
-    put32(reply + 20, state.starts_refused);
+    put_little_endian32(reply + 4, fpga_queue.count);
+    put_little_endian32(reply + 8, fpga_runner.waiting);
+    put_little_endian32(reply + 12, fpga_runner.wait_ms);
+    put_little_endian32(reply + 16, fpga_runner.wait_start_ms);
+    put_little_endian32(reply + 20, state.starts_refused);
     return APP_REPLY_BYTES;
   }
   if (mode == kTestModeDataLink) {
     data_link_status(reply + 4);
     return APP_REPLY_BYTES;
   }
-  for (i = 0; i < 4; ++i) put32(reply + 4 + 4 * i, values[i]);
+  for (i = 0; i < 4; ++i) put_little_endian32(reply + 4 + 4 * i, values[i]);
   return APP_REPLY_BYTES;
 }
 
@@ -194,8 +189,8 @@ static int vendor_command(uint8_t request, uint16_t value, uint16_t index) {
 }
 
 static void wait_feeding_watchdog(uint32_t milliseconds, int (*done)(void)) {
-  const uint32_t until = clock_now_ms() + milliseconds;
-  while ((int32_t)(clock_now_ms() - until) < 0 && (done == NULL || !done())) watchdog_feed();
+  const uint32_t until = uptime_advance() + milliseconds;
+  while ((int32_t)(uptime_advance() - until) < 0 && (done == NULL || !done())) watchdog_feed();
 }
 
 static void usb_drop_and_return(uint32_t milliseconds) {
@@ -207,11 +202,11 @@ static void usb_drop_and_return(uint32_t milliseconds) {
   uart_write("app: USB drop\r\n");
   blackbox_log(kBlackboxUsbDropBegin, milliseconds);
   interrupts_off();
-  const uint32_t began_ms = clock_now_ms();
+  const uint32_t began_ms = uptime_advance();
   usb3_stop();
-  while (clock_now_ms() - began_ms < milliseconds) watchdog_feed();
+  while (uptime_advance() - began_ms < milliseconds) watchdog_feed();
   usb3_init(handle, vendor, vendor_command);
-  blackbox_log(kBlackboxUsbDropEnd, clock_now_ms() - began_ms);
+  blackbox_log(kBlackboxUsbDropEnd, uptime_advance() - began_ms);
   interrupts_on();
   uart_write("app: USB back\r\n");
 }
@@ -222,15 +217,16 @@ static uint8_t read_model(void) {
 }
 
 int main(void) {
+  interrupts_init();
   clock_set_120mhz();
   uart_init_115200();
   hardware.model = read_model();
   model_kept_at_start = model_kept_over_reset();
   model_keep_over_reset(hardware.model);
   uart_write("\r\nfnirsi-dla app ");
-  uart_write_hex(APP_VERSION_MAJOR, 1);
+  uart_write_decimal(APP_VERSION_MAJOR);
   uart_write(".");
-  uart_write_hex(APP_VERSION_MINOR, 1);
+  uart_write_decimal(APP_VERSION_MINOR);
   uart_write(", cause ");
   uart_write_hex(reset_cause(), 1);
   uart_write(", model ");
@@ -240,12 +236,11 @@ int main(void) {
   clock_init();
   fpga_link_init();
   fpga_queue_startup(&fpga_queue);
-  interrupts_init();
   usb3_init(handle, vendor, vendor_command);
   interrupts_on();
   uint8_t reported = 0;
   for (;;) {
-    const uint32_t now_ms = clock_now_ms();
+    const uint32_t now_ms = uptime_advance();
     if (app_usb3_should_retry(&state, now_ms, usb3_link_up())) {
       uart_write("app: no USB 3 link, trying again\r\n");
       blackbox_log(0x5C, now_ms);
@@ -268,9 +263,13 @@ int main(void) {
       continue;
     }
     interrupts_off();
-    if (usb3_take_reset()) app_usb_reset(&hardware);
+    if (usb3_take_reset()) data_link_hold();
     fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
     data_link_poll(now_ms);
+    if (data_link_abandoned(now_ms)) {
+      blackbox_log(kBlackboxCaptureAbandoned, now_ms);
+      app_stop_capture(&hardware);
+    }
     struct DataBlocks resumed;
     if (data_link_take_resume(&resumed)) {
       uint8_t reply[APP_REPLY_BYTES];

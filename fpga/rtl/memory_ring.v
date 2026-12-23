@@ -33,7 +33,6 @@ module memory_ring (
     output reg  [511:0]  seen_lines = 512'd0,
     output reg  [15:0]   stray_words = 16'd0,
     output reg  [3:0]    phy_events = 4'd0,
-    input  wire          dll_follow,
     input  wire          reread_toggle,
     input  wire [31:0]   reread_number,
     output wire [15:0]   reread_result,
@@ -274,6 +273,10 @@ module memory_ring (
   reg          trailer_due = 1'b0;
   reg          trailer_ok = 1'b0;
   reg  [3:0]   check_parts = 4'd0;
+  reg          check_parts_ok = 1'b0;
+  reg          verdict_step = 1'b0;
+  reg          read_starts = 1'b0;
+  reg          check_finished = 1'b0;
   reg          check_due = 1'b0;
   reg          transfer_broken = 1'b0;
   reg          seen_frozen = 1'b0;
@@ -336,9 +339,8 @@ module memory_ring (
   wire [31:0] write_state_term;
   wire [127:0] read_part_terms;
   wire [31:0] read_state_term;
-  wire        check_finished = check_mode && written[17] && fetched[17] && phase == PHASE_IDLE && !reader_busy;
-  wire        verdict_due = check_due && reader_busy;
-  wire        verdict_ok = trailer_ok && &check_parts && !transfer_broken;
+  wire        verdict_due = verdict_step && reader_busy;
+  wire        verdict_ok = trailer_ok && check_parts_ok && !transfer_broken;
   wire        stray_word = word_valid && (!reader_busy || read_words_done);
   wire        ring_may_start = !ring_run && run_sync[2] && ready && phase == PHASE_IDLE && !reader_busy &&
                               restart_sync[2] == restart_ack && reread_sync[2] == reread_ack && !decide_reread;
@@ -522,7 +524,11 @@ module memory_ring (
     read_part_valid <= rx_valid && rx_index < DATA_LINES;
     read_term <= read_parts[31:0] ^ read_parts[63:32] ^ read_parts[95:64] ^ read_parts[127:96];
     read_crc_step <= read_part_valid;
-    read_timed_out <= reader_busy && !check_due && read_timer == READ_TIMEOUT_CYCLES - 12'd1;
+    read_starts <= rx_valid && rx_index == 8'd0;
+    verdict_step <= check_due;
+    check_parts_ok <= &check_parts;
+    check_finished <= check_mode && !check_finished && written[17] && fetched[17] && phase == PHASE_IDLE && !reader_busy;
+    read_timed_out <= reader_busy && !check_due && !verdict_step && read_timer == READ_TIMEOUT_CYCLES - 12'd1;
     trailer_due <= 1'b0;
     check_due <= 1'b0;
 
@@ -582,7 +588,6 @@ module memory_ring (
           read_word <= 9'd0;
           read_words_done <= 1'b0;
           read_timer <= 12'd0;
-          read_crc <= CRC_START;
           trailer_ok <= 1'b0;
           transfer_broken <= 1'b0;
         end else if (decide_reread) begin
@@ -597,7 +602,6 @@ module memory_ring (
           read_word <= 9'd0;
           read_words_done <= 1'b0;
           read_timer <= 12'd0;
-          read_crc <= CRC_START;
           trailer_ok <= 1'b0;
           transfer_broken <= 1'b0;
         end
@@ -612,7 +616,7 @@ module memory_ring (
     end
     if (write_crc_step[2]) write_crc <= write_state_term ^ write_term;
 
-    if (reader_busy && !check_due) read_timer <= read_timer + 12'd1;
+    if (reader_busy && !check_due && !verdict_step) read_timer <= read_timer + 12'd1;
     if (word_valid && reader_busy && !read_words_done) begin
       if (!read_word[0]) begin
         read_low <= word;
@@ -650,7 +654,8 @@ module memory_ring (
       check_parts <= {rx_line[127:96] == read_crc, rx_line[95:64] == 32'd0, rx_line[63:32] == ~read_number,
                       rx_line[31:0] == read_number};
     end
-    if (read_crc_step) read_crc <= read_state_term ^ read_term;
+    if (read_starts) read_crc <= CRC_START;
+    else if (read_crc_step) read_crc <= read_state_term ^ read_term;
     if (trailer_due) trailer_ok <= &trailer_parts;
 
     if (verdict_due || read_timed_out) begin
@@ -670,7 +675,7 @@ module memory_ring (
         seen_frozen <= 1'b1;
         if (!failure_seen) begin
           failure_seen <= 1'b1;
-          first_failure <= {!verdict_due || transfer_broken, verdict_due && !(&check_parts), verdict_due && !trailer_ok,
+          first_failure <= {!verdict_due || transfer_broken, verdict_due && !check_parts_ok, verdict_due && !trailer_ok,
                             read_slot};
         end
       end
@@ -855,7 +860,6 @@ module memory_ring (
       .r_move(r_move),
       .r_direction(2'b00),
       .training_reset_n(training_reset_n),
-      .dll_follow(dll_follow),
       .dq_in(dq_in),
       .read_valid(read_valid),
       .gate_status(),

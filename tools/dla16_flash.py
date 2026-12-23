@@ -18,7 +18,7 @@ bootloader   once, with case open: write project bootloader through WCH's chip b
              while USB cable is plugged in), then install firmware. Replaces FNIRSI's bootloader for good.
 full         install MCU part, then FPGA part, of firmware file. FILE: FNIRSI's firmware file or one
              made by dla16_pack.py. Project bootloader: parts one
-             after another, both verified. FNIRSI's bootloader: both parts in one transfer, firmware started
+             after another, FPGA part verified. FNIRSI's bootloader: both parts in one transfer, firmware started
              first each time; FPGA image cannot be read back there, so it is not verified. At end unplug
              analyzer and plug it in once: FPGA image loads only at power-up.
 fpga         same for FPGA part only, through project bootloader. FILE: firmware file (its FPGA part is taken)
@@ -274,7 +274,7 @@ def version_reply(dla):
 
 
 def application_running(reply):
-    return reply[3] == 0x61 and (reply[4], reply[5]) != (0, 0)
+    return (reply[4], reply[5]) != (0, 0)
 
 
 def own_firmware(reply):
@@ -986,7 +986,6 @@ def update_through_fnirsi_bootloader(dla, mcu, fpga, command, entered_from_firmw
 def update_through_bootloader(dla, mcu, fpga, force, rewrite, command):
     reply = version_reply(dla)
     print(f"Now: {describe(reply)}.")
-    mcu_written = False
     had_firmware = application_running(reply)
     if had_firmware:
         reply = enter_bootloader(dla)
@@ -1002,27 +1001,9 @@ def update_through_bootloader(dla, mcu, fpga, force, rewrite, command):
         return
     else:
         require_own_bootloader(reply)
-        print("FPGA image is written after firmware has run since power-up: starting it once.")
-        reply = start_application(dla)
-        if application_running(reply):
-            had_firmware = True
-            reply = enter_bootloader(dla)
-        elif mcu is not None:
-            print("No firmware installed: writing MCU part first.")
-            store_selection(dla, bootloader=True)
-            send_mcu_part(dla, mcu, command)
-            mcu_written = True
-            had_firmware = True
-            reply = start_application(dla)
-            if not application_running(reply):
-                if is_installer(mcu[0]) and waits_in_own_bootloader(reply):
-                    raise FlashError("bootloader installed, but FPGA image is not written yet: install firmware "
-                                     f"with 'mcu', then run '{command}' again")
-                raise FlashError(f"firmware did not start; analyzer waits in its bootloader, run '{command}' again")
-            reply = enter_bootloader(dla)
     store_selection(dla, bootloader=True)
     time.sleep(PHASE_PAUSE_S)
-    if mcu is not None and not mcu_written:
+    if mcu is not None:
         send_mcu_part(dla, mcu, command)
     if fpga is not None:
         write_fpga_image(dla, fpga[0], fpga[1], force, rewrite, command)
@@ -1226,7 +1207,7 @@ def install_bootloader(boot_path, firmware_path):
         dla.open(wait_s=30)
     except FlashError as error:
         raise FlashError(f"{error} Bootloader is written; once analyzer is visible, run "
-                         f"'python {os.path.basename(__file__)} firmware {firmware_path}'.") from error
+                         f"'python {os.path.basename(__file__)} mcu {firmware_path}'.") from error
     dla.drain()
     install_firmware(firmware_path, dla)
 

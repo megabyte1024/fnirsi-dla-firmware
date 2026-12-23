@@ -32,7 +32,6 @@ module ring_positions (
     input  wire [511:0] seen_lines,
     input  wire [15:0]  stray_words,
     input  wire [3:0]   phy_events,
-    output reg          dll_follow = 1'b0,
     output reg          reread_toggle = 1'b0,
     output reg  [31:0]  reread_number = 32'd0,
     input  wire [15:0]  reread_result,
@@ -47,7 +46,6 @@ module ring_positions (
   localparam [7:0] REG_REREAD_HIGH = 8'hB5;
   localparam [7:0] REG_REREAD_RESULT = 8'hB6;
   localparam [7:0] REG_RESTART = 8'hB7;
-  localparam [7:0] REG_DLL_FOLLOW = 8'hB8;
   localparam [7:0] REG_PHY_EVENTS = 8'hBA;
   localparam [7:0] REG_SEEN_INDEX = 8'hBC;
   localparam [7:0] REG_SEEN_WORD = 8'hBD;
@@ -88,6 +86,9 @@ module ring_positions (
   reg  [15:0]  rewind_low = 16'd0;
   reg  [1:0]   rewind_phase = REWIND_IDLE;
   reg          rewind_again = 1'b0;
+  reg          rewind_check = 1'b0;
+  reg  [31:0]  rewind_candidate = 32'd0;
+  reg  [31:0]  candidate_ahead = 32'd0;
   reg          rewind_refused = 1'b0;
   reg  [15:0]  kept_blocks = 16'd0;
   reg  [15:0]  rewind_spacing = 16'd0;
@@ -115,18 +116,17 @@ module ring_positions (
 
   wire         page_zero = access_register[15:8] == 8'd0;
   wire [7:0]   register_number = access_register[7:0];
-  wire [31:0]  rewind_candidate = {write_value, rewind_low};
   wire [31:0]  sent_ahead = sent - oldest_kept;
-  wire         rewind_taken = rewind_candidate - oldest_kept <= sent_ahead;
+  wire         rewind_taken = candidate_ahead <= sent_ahead;
   wire         register_write = write_strobe && page_zero;
   wire         rewind_write = register_write && register_number == REG_REWIND_HIGH;
   wire [31:0]  random_offset = {16'd0, lfsr[31:16] & rewind_distance};
   wire [31:0]  random_target = random_offset <= sent_ahead ? sent - random_offset : oldest_kept;
-  wire         random_rewind = random_due && running && !rewind_write;
-  wire         rewind_accept = (rewind_write && rewind_taken) || random_rewind;
+  wire         random_rewind = random_due && running;
+  wire         rewind_accept = (rewind_check && rewind_taken) || random_rewind;
   wire [31:0]  accept_target = random_rewind ? random_target : rewind_candidate;
   wire [31:0]  kept_distance = {16'd0, kept_blocks};
-  wire         kept_step = running && !rewind_write && !random_due && sent_ahead > kept_distance;
+  wire         kept_step = running && !rewind_write && !rewind_check && !random_due && sent_ahead > kept_distance;
   wire         check_failed = state_sync1[1];
   wire         memory_ready = state_sync1[0];
 
@@ -142,6 +142,9 @@ module ring_positions (
     restarts_sync0 <= restarts;
     restarts_sync1 <= restarts_sync0;
     random_due <= 1'b0;
+    rewind_check <= rewind_write && !start;
+    rewind_candidate <= {write_value, rewind_low};
+    candidate_ahead <= {write_value, rewind_low} - oldest_kept;
 
     if (report_sync[2] != report_ack) begin
       report_value <= report;
@@ -162,7 +165,6 @@ module ring_positions (
         reread_toggle <= !reread_toggle;
       end
       if (register_number == REG_RESTART) restart_toggle <= !restart_toggle;
-      if (register_number == REG_DLL_FOLLOW) dll_follow <= write_value[0];
       if (register_number == REG_FREEZE) begin
         frozen_written <= report_value[31:0];
         frozen_sent <= sent;
@@ -188,7 +190,7 @@ module ring_positions (
       if (rewind_accept) sent <= accept_target;
       else if (block_sent) sent <= sent + 32'd1;
       if (kept_step) oldest_kept <= sent - kept_distance;
-      if (rewind_write) rewind_refused <= !rewind_taken;
+      if (rewind_check) rewind_refused <= !rewind_taken;
       if (rewind_accept) begin
         accepted_target <= accept_target;
         rewind_pending <= 1'b1;
@@ -235,7 +237,6 @@ module ring_positions (
       REG_REREAD_HIGH: read_value <= reread_number[31:16];
       REG_REREAD_RESULT: read_value <= reread_result_sync1;
       REG_RESTART: read_value <= {8'd0, restarts_sync1};
-      REG_DLL_FOLLOW: read_value <= {15'd0, dll_follow};
       REG_SEEN_INDEX: read_value <= {11'd0, seen_index};
       REG_SEEN_WORD: read_value <= seen_lines[seen_index*16 +: 16];
       REG_STRAY_WORDS: read_value <= stray_words;

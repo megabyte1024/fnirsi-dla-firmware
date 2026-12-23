@@ -11,7 +11,7 @@
 enum : uint32_t {
   kPortAOutputs = (1u << 9) | (1u << 10) | (1u << 11) | (1u << 21),
   kPortAStrongDrive = 1u << 11,
-  kPortAPulledDown = (1u << 6) | (1u << 18) | (1u << 19) | (1u << 23),
+  kPortAPulledDown = (1u << 18) | (1u << 19) | (1u << 23),
   kPortAFloatingInputs = 0x1Fu | (1u << 6) | (1u << 16) | (1u << 17) | (1u << 20) | (1u << 22),
   kPortBDataInputs = 0x003FFFFFu,
   kPinPb22 = 1u << 22,
@@ -68,6 +68,8 @@ static void clear_sequence(volatile uint8_t* sequence) {
   *sequence = 0;
 }
 
+void fpga_link_clear_receive_sequence(void) { clear_sequence(&R8_HSPI_RX_SC); }
+
 static void init_pins(void) {
   R32_PB_SMT &= ~kPortBControlOutputs;
   R32_PB_DRV |= kPortBControlOutputs;
@@ -104,7 +106,7 @@ void fpga_link_init(void) {
   R32_HSPI_RX_ADDR1 = (uint32_t)(uintptr_t)rx_buffer;
   R16_HSPI_DMA_LEN0 = kRxBufferBytes - 1;
   R16_HSPI_DMA_LEN1 = kRxBufferBytes - 1;
-  clear_sequence(&R8_HSPI_RX_SC);
+  fpga_link_clear_receive_sequence();
   clear_sequence(&R8_HSPI_TX_SC);
   R8_HSPI_CTRL |= kCtrlEnable | kCtrlDma;
   R32_HSPI_UDF0 = 0;
@@ -125,14 +127,6 @@ static void set_pb23(uint8_t level) {
 }
 
 void fpga_link_toggle_pb23(void) { set_pb23(!pb23_level); }
-
-void fpga_link_set_pb22(uint8_t level) {
-  if (level != 0) {
-    R32_PB_OUT |= kPinPb22;
-  } else {
-    R32_PB_CLR = kPinPb22;
-  }
-}
 
 void fpga_link_set_pb24(uint8_t level) {
   if (level != 0) {
@@ -209,7 +203,7 @@ static enum FpgaLinkResult read_once(uint16_t reg, struct FpgaLinkReply* reply) 
       reply->length1 = R16_HSPI_RX_LEN1;
       reply->word = rx_buffer[0];
       if ((reply->status & (kStatusCrcError | kStatusSequenceMismatch)) != 0) {
-        clear_sequence(&R8_HSPI_RX_SC);
+        fpga_link_clear_receive_sequence();
         return kFpgaLinkBadReply;
       }
       return reply->length0 == kReplyBytes ? kFpgaLinkOk : kFpgaLinkBadReply;

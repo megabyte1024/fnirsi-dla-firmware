@@ -362,8 +362,8 @@ static void command_done(void) {
 }
 
 static void reply_done(void) {
-  if (slot.user != USB3_SLOT_REPLY) return;
   USBSS_UEP2_TX_CTRL &= USB3_EP_SEQUENCE_MASK;
+  if (slot.user != USB3_SLOT_REPLY) return;
   if (USBSS_UEP2_TX_CTRL == reply_sequence) {
     arm_reply();
     return;
@@ -439,7 +439,6 @@ void usb3_interrupt(void) {
 void usb3_link_interrupt(void) {
   const uint32_t flags = USBSS_LINK_INT_FLAG;
   blackbox_log(0x10, flags);
-  blackbox_log(0x12, R32_STK_CNTL);
   const uint32_t events = usb3_link_service();
   if ((events & (USB3_LINK_EVENT_READY | USB3_LINK_EVENT_DETACHED | USB3_LINK_EVENT_NO_TERMINATION)) != 0) {
     configured = 0;
@@ -452,7 +451,6 @@ void usb3_link_interrupt(void) {
     device_status = (struct Usb3DeviceStatus){0};
     configured = 0;
   }
-  blackbox_log(0x11, USBSS_LINK_STATUS);
   if ((flags & USB3_FLAG_LINK_READY) != 0 && sample_offer_armed(&offer)) {
     const uint32_t left = packets_of(USBSS_UEP1_TX_CTRL);
     if (left != 0) {
@@ -495,7 +493,7 @@ void usb3_sample_nudge(void) {
   const uint32_t left = packets_of(USBSS_UEP1_TX_CTRL);
   if (!sample_offer_armed(&offer) || left == 0) return;
   send_erdy(kSampleEndpoint, kErdyIn, left);
-  blackbox_log(0x17, left);
+  blackbox_repeat(0x17);
 }
 
 int usb3_turn_blocks_others(void) { return slot.user != USB3_SLOT_FREE && usb3_slot_others_wait(&slot); }

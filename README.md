@@ -4,23 +4,25 @@
 
 Firmware:
 
-- Captures at up to 1 GS/s on all 16 inputs.
-- Fast boot, capture start and stop.
+- Captures at up to 1 GS/s on 1 or 2 inputs, 500 MS/s on 4, 250 MS/s on 8 and 125 MS/s on 16, for as long as the
+  computer's memory holds the samples.
+- Glitch filter, off by default.
+- Ready for captures sooner after power-up than with FNIRSI firmware.
 - More stable work: long, fast captures complete more often than with FNIRSI firmware.
 - Each analyzer reports a USB serial number of its own, made from its chip's unique ID (FNIRSI firmware reports
   0123456789 on every analyzer).
 
 Bootloader:
 
-- Robust updates: everything written is checked, interrupted updates are retried, and a hung firmware can always be
-  replaced.
+- Robust updates: FPGA firmware is read back and checked, interrupted updates are retried, and a hung firmware can
+  always be replaced.
 - FNIRSI firmware can be installed again at any time.
 
 ## Host software
 
 All features of this firmware work only with [bitoscope](https://github.com/megabyte1024/bitoscope) and its DLA driver
-[bitoscope-fnirsi-dla](https://github.com/megabyte1024/bitoscope-fnirsi-dla). FNIRSI's PC program has never been tried
-with this firmware.
+[bitoscope-fnirsi-dla](https://github.com/megabyte1024/bitoscope-fnirsi-dla) v0.6.0 or later. FNIRSI's PC
+program has never been tried with this firmware.
 
 ## Limits
 
@@ -40,16 +42,16 @@ with this firmware.
 
 FNIRSI firmware file holds MCU firmware and FPGA firmware. Project firmware has both too: MCU firmware
 (`build/dla16_firmware.bin`) and FPGA firmware (`build-fpga/dla16_fpga.bin`, see `fpga/README.md`). Install MCU firmware
-and FPGA firmware of one kind together: project MCU firmware 0.43 and later captures only with project FPGA firmware
-(bitoscope says so and does not start), and FNIRSI MCU firmware does not work with project FPGA firmware. Project MCU
-firmware 0.42 and older also captures with FNIRSI FPGA firmware.
+and FPGA firmware together, both from the same project release or both from FNIRSI. Project MCU firmware captures only
+with matching project FPGA firmware (otherwise bitoscope says so and does not start), and FNIRSI MCU firmware does not
+work with project FPGA firmware.
 
 Files that script `dla16_flash.py` writes through each bootloader:
 
 | File | FNIRSI bootloader | Project bootloader |
 |---|---|---|
 | FNIRSI firmware file (`DLA32_V1.1_26052116.bin`) | works | works |
-| Combined firmware file: project MCU firmware and FNIRSI FPGA firmware (made with script `dla16_pack.py`; captures only with project MCU firmware 0.42 and older, installer works with any) | **never tested**; if it fails, repair needs case open (see "Optional: project bootloader with case open") | works |
+| Combined firmware file: project MCU firmware and project FPGA firmware (from a release) | **never tested**; if it fails, repair needs case open (see "Optional: project bootloader with case open") | works |
 | Project MCU firmware alone (`build/dla16_firmware.bin`) | refused: FNIRSI bootloader installs MCU firmware only when FPGA firmware comes with it | works |
 | FNIRSI MCU firmware alone (separate file, taken out of FNIRSI firmware file with script `dla16_pack.py`) | refused | works |
 | FPGA firmware alone | refused | works |
@@ -246,8 +248,9 @@ python tools/dla16_flash.py full DLA32_V1.1_26052116.bin
 `full` installs whole firmware file (FNIRSI firmware file, or combined firmware file made by script `dla16_pack.py`):
 MCU firmware, then FPGA firmware.
 
-- With project bootloader, the script checks both parts after writing them. If the analyzer holds the FPGA firmware
-  already, only MCU firmware is written; `--rewrite` writes FPGA firmware anyway.
+- With project bootloader, the script checks FPGA firmware after writing it, and the bootloader checks MCU firmware
+  while it writes it (the bootloader of release 0.89 does not yet). If the analyzer holds the FPGA firmware already,
+  only MCU firmware is written; `--rewrite` writes FPGA firmware anyway.
 - With FNIRSI bootloader, both parts are written in one go. FPGA firmware cannot be read back there, so the script
   cannot check it.
 - With an older build of project bootloader, the script says so and writes nothing.

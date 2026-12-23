@@ -21,7 +21,7 @@ target_link_options(dla16_boot PRIVATE -flto -msave-restore)
 
 add_firmware_image(dla16_firmware ${CMAKE_CURRENT_SOURCE_DIR}/link/dla16_app.ld
                    src/start.S src/vectors.S src/interrupts.c src/app.c src/app_protocol.c src/usb3.c src/usb3_link.c src/usb3_requests.c src/usb3_slot.c src/usb3_descriptors.c src/system.c src/uart.c
-                   src/flash.c src/settings.c src/fpga_link.c src/delay.c src/fpga_steps.c src/blackbox.c src/data_path.c src/data_link.c src/stall_watch.c src/sample_offer.c src/model.c)
+                   src/flash.c src/settings.c src/fpga_link.c src/delay.c src/uptime.c src/fpga_steps.c src/blackbox.c src/data_path.c src/data_link.c src/stall_watch.c src/sample_offer.c src/model.c)
 target_link_libraries(dla16_firmware PRIVATE c)
 target_compile_options(dla16_firmware PRIVATE -O2)
 

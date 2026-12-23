@@ -4,7 +4,6 @@
 
 #include "data_path.h"
 
-
 #define SEQUENCE_SHIFT 21u
 #define SEQUENCE_MASK 0x1Fu
 
@@ -16,17 +15,14 @@ static void set_fault(struct DataPath* path, uint8_t fault) {
   if (path->stopped || path->fault != DATA_FAULT_NONE) return;
   path->fault = fault;
   path->fault_at = path->received;
-  path->paused = 1;
 }
 
 void data_path_start(struct DataPath* path, uint32_t* rx0, uint32_t* rx1) {
   path->window = 0;
   path->block = 0;
-  path->paused = 0;
   path->in_flight = 0;
   path->fault = DATA_FAULT_NONE;
   path->stopped = 0;
-  path->restarts = 0;
   path->pending = 0;
   path->send = 0;
   path->transfer_bytes = 0;
@@ -50,12 +46,6 @@ int data_path_block(struct DataPath* path, int status_ok, struct DataRx* rx) {
   const uint32_t landing = wrap(path->window + path->block * DATA_BLOCK_BYTES);
   if (path->stopped || path->fault != DATA_FAULT_NONE) return 0;
   if (!status_ok) {
-    if (path->received == 0 && path->restarts < DATA_START_RESTARTS) {
-      ++path->restarts;
-      rx->offset0 = path->window;
-      rx->offset1 = path->window + DATA_BLOCK_BYTES;
-      return DATA_RX_RESTART;
-    }
     set_fault(path, DATA_FAULT_RECEIVE);
     return 0;
   }
@@ -66,7 +56,6 @@ int data_path_block(struct DataPath* path, int status_ok, struct DataRx* rx) {
   path->received += DATA_BLOCK_BYTES;
   if (path->block == 0) {
     path->block = 1;
-    path->paused = (uint8_t)(path->pending > DATA_RESUME_PENDING_BYTES - DATA_WINDOW_BYTES);
     return 0;
   }
   path->block = 0;
@@ -79,13 +68,6 @@ int data_path_block(struct DataPath* path, int status_ok, struct DataRx* rx) {
 }
 
 void data_path_fault(struct DataPath* path, uint8_t fault) { set_fault(path, fault); }
-
-int data_path_resume(struct DataPath* path) {
-  if (path->stopped || path->fault != DATA_FAULT_NONE || !path->paused || path->block != 0) return 0;
-  if (path->pending > DATA_RESUME_PENDING_BYTES) return 0;
-  path->paused = 0;
-  return 1;
-}
 
 int data_path_next(struct DataPath* path, struct DataTransfer* transfer) {
   uint32_t bytes = path->pending;
@@ -151,7 +133,6 @@ uint8_t data_block_fault(uint32_t user_field) {
 
 void data_path_stop(struct DataPath* path) {
   path->stopped = 1;
-  path->paused = 0;
   if (path->end_marker == kEndMarkerNone) path->end_marker = kEndMarkerDue;
 }
 
@@ -193,7 +174,6 @@ void data_path_drop(struct DataPath* path) {
   path->pending = 0;
   path->taken = path->received;
   path->in_flight = 0;
-  path->paused = 0;
   path->end_marker = kEndMarkerNone;
   path->idle_marker_done = 1;
 }

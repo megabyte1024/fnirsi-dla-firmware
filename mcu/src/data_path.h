@@ -12,11 +12,9 @@
 #define DATA_BLOCK_BYTES 4096u
 #define DATA_PACKET_BYTES 1024u
 #define DATA_TRANSFER_PACKETS 4u
-#define DATA_RESUME_PENDING_BYTES 32768u
-#define DATA_START_RESTARTS 8u
 #define DATA_IDLE_MARKER_MS 2u
 #define DATA_RESUME_WAIT_MS 500u
-#define DATA_RX_RESTART 2
+#define DATA_ABANDONED_MS 10000u
 #define DATA_BLOCKS_IN_FLIGHT 2u
 #define DATA_BLOCKS_GRANTED_AT_START 1u
 #define DATA_RECEIVE_TRAILER_BYTES 16u
@@ -34,6 +32,7 @@
 #define DATA_FAULT_PACKED_UNSUPPORTED 9u
 #define DATA_FAULT_RATE_UNSUPPORTED 10u
 #define DATA_FAULT_BLOCK_NUMBER 11u
+#define DATA_FAULT_SETTING_LOST 12u
 #define DATA_OVERFLOW_MARK (1u << 25)
 #define DATA_MEMORY_CHECK_MARK (1u << 24)
 
@@ -49,11 +48,9 @@
 struct DataPath {
   uint32_t window;
   uint8_t block;
-  uint8_t paused;
   uint8_t in_flight;
   uint8_t fault;
   uint8_t stopped;
-  uint8_t restarts;
   uint32_t pending;
   uint32_t send;
   uint32_t transfer_bytes;
@@ -97,7 +94,6 @@ int data_path_end_marker_now(struct DataPath* path);
 int data_path_end_marker_done(struct DataPath* path);
 int data_path_end_marker_in_flight(const struct DataPath* path);
 int data_path_idle_marker_now(struct DataPath* path);
-int data_path_resume(struct DataPath* path);
 int data_path_next(struct DataPath* path, struct DataTransfer* transfer);
 int data_path_after(const struct DataPath* path, struct DataTransfer* transfer);
 void data_path_taken(struct DataPath* path, uint8_t packets_left);

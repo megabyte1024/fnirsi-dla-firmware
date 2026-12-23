@@ -5,7 +5,7 @@
 #include "blackbox.h"
 
 #define BLACKBOX_MAGIC 0xB1ACB0C5u
-#define TRAP_CAUSE 0xEEu
+#define CRASH_MAGIC 0xDEADC0DEu
 
 struct Blackbox {
   uint32_t magic;
@@ -15,17 +15,24 @@ struct Blackbox {
 };
 
 static struct Blackbox storage __attribute__((section(".dmadata")));
+static uint32_t crash_magic __attribute__((section(".dmadata")));
+static struct BlackboxCrash last_crash __attribute__((section(".dmadata")));
 
 static struct Blackbox* box(void) { return &storage; }
 
-void blackbox_clear(void) {
+static void start_log(void) {
   box()->magic = BLACKBOX_MAGIC;
   box()->count = 0;
 }
 
+void blackbox_clear(void) {
+  start_log();
+  crash_magic = 0;
+}
+
 void blackbox_log(uint32_t code, uint32_t value) {
   struct Blackbox* b = box();
-  if (b->magic != BLACKBOX_MAGIC) blackbox_clear();
+  if (b->magic != BLACKBOX_MAGIC) start_log();
   b->codes[b->count % BLACKBOX_ENTRIES] = code;
   b->values[b->count % BLACKBOX_ENTRIES] = value;
   ++b->count;
@@ -47,18 +54,15 @@ void blackbox_entry(uint32_t index, uint32_t* code, uint32_t* value) {
   *value = box()->values[index % BLACKBOX_ENTRIES];
 }
 
-__attribute__((aligned(4))) static void trap(void) {
-  uint32_t cause;
-  uint32_t pc;
-  uint32_t bad;
-  __asm__ volatile("csrr %0, mcause" : "=r"(cause));
-  __asm__ volatile("csrr %0, mepc" : "=r"(pc));
-  __asm__ volatile("csrr %0, mtval" : "=r"(bad));
-  blackbox_log(TRAP_CAUSE, cause);
-  blackbox_log(TRAP_CAUSE + 1u, pc);
-  blackbox_log(TRAP_CAUSE + 2u, bad);
-  for (;;) {
-  }
+void blackbox_note_crash(uint32_t cause, uint32_t address, uint32_t value) {
+  last_crash.cause = cause;
+  last_crash.address = address;
+  last_crash.value = value;
+  crash_magic = CRASH_MAGIC;
 }
 
-void blackbox_catch_traps(void) { __asm__ volatile("csrw mtvec, %0" : : "r"(trap)); }
+int blackbox_crash(struct BlackboxCrash* crash) {
+  if (crash_magic != CRASH_MAGIC) return 0;
+  *crash = last_crash;
+  return 1;
+}

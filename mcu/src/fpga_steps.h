@@ -12,9 +12,9 @@
 #define FPGA_STEP_AWAIT_DESIGN 1u
 #define FPGA_STEP_DATA_START 2u
 #define FPGA_STEP_DATA_STOP 3u
-#define FPGA_STEP_PAUSE 4u
+#define FPGA_STEP_START_BEGIN 4u
+#define FPGA_STEP_START_SETTING 5u
 #define FPGA_DESIGN_ID 0x0008u
-#define FPGA_STOP_REPEAT_MS 20u
 
 struct FpgaStep {
   uint8_t kind;
@@ -34,6 +34,7 @@ struct FpgaPort {
   uint32_t (*now_ms)(void);
   void (*start_data)(uint16_t kept_blocks);
   void (*stop_data)(void);
+  void (*start_failed)(void);
 };
 
 struct FpgaRunner {

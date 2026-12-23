@@ -36,4 +36,10 @@ hspi_stub:
     mret
 
 unexpected_interrupt:
-    j unexpected_interrupt
+    la sp, stack_top
+    csrr a0, mcause
+    csrr a1, mepc
+    csrr a2, mtval
+    jal blackbox_note_crash
+wait_for_watchdog:
+    j wait_for_watchdog

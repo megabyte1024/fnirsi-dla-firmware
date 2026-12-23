@@ -35,7 +35,6 @@ module ddr3_phy #(
     input  wire [1:0]    r_move,
     input  wire [1:0]    r_direction,
     input  wire          training_reset_n,
-    input  wire          dll_follow,
     output wire [127:0]  dq_in,
     output wire [1:0]    read_valid,
     output wire [1:0]    gate_status,
@@ -85,7 +84,6 @@ module ddr3_phy #(
   reg         gate_open = 1'b0;
   reg         ready = 1'b0;
   reg  [1:0]  ready_sync = 2'b00;
-  reg  [1:0]  dll_follow_sync = 2'b00;
   reg         dll_update_n = 1'b0;
 
   reg  [1:0]  training_reset_sync = 2'b00;
@@ -247,8 +245,7 @@ module ddr3_phy #(
     locked_sync <= {locked_sync[0], ref_locked && mem_locked};
     restart_sync <= {restart_sync[1:0], restart_toggle};
     dll_lock_sync <= {dll_lock_sync[0], dll_lock};
-    dll_follow_sync <= {dll_follow_sync[0], dll_follow};
-    dll_update_n <= step > STEP_AWAIT_DLL && !dll_follow_sync[1];
+    dll_update_n <= step > STEP_AWAIT_DLL;
     training_reset_sync <= {training_reset_sync[0], training_reset_n};
     training_reset_released <= ready && training_reset_sync[1];
     if (!locked_sync[1] || restart_sync[2] != restart_sync[1]) begin

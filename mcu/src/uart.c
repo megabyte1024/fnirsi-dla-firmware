@@ -48,6 +48,11 @@ void uart_write_hex(uint32_t value, unsigned digits) {
   }
 }
 
+void uart_write_decimal(uint32_t value) {
+  if (value >= 10u) uart_write_decimal(value / 10u);
+  uart_put((char)('0' + value % 10u));
+}
+
 void uart_flush(void) {
   while ((R8_UART1_LSR & kUartTxAllEmpty) == 0) {
   }

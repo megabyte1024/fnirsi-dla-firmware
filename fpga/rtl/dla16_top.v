@@ -57,6 +57,8 @@ module dla16_top (
   localparam [15:0] REG_ADC_HIGHEST = 16'h00DB;
   localparam [15:0] REG_ADC_LOWEST = 16'h00DC;
   localparam [15:0] REG_DESIGN_ID = 16'h00E1;
+  localparam [15:0] REG_GLITCH_WIDTH = 16'h00E2;
+  localparam [15:0] REG_UNFILTERED_INPUTS = 16'h00E3;
   localparam [15:0] REG_SAMPLE_PHASE = 16'h00E6;
   localparam [15:0] REG_BAD_WINDOW_WORDS = 16'h00E7;
   localparam [15:0] REG_BAD_HEADER_LOW = 16'h00E8;
@@ -93,6 +95,7 @@ module dla16_top (
   wire        pll_locked;
   wire        rclk;
   wire [127:0] fast_samples;
+  wire [127:0] filtered_samples;
   wire        fast_ready;
 
   wire        bus_drive;
@@ -155,7 +158,6 @@ module dla16_top (
   wire [511:0] seen_lines;
   wire [15:0] stray_words;
   wire [3:0]  phy_events;
-  wire        dll_follow;
   wire        reread_toggle;
   wire [31:0] reread_number;
   wire [15:0] reread_result;
@@ -174,6 +176,8 @@ module dla16_top (
   reg  [2:0]  lanes_log2 = 3'd4;
   reg  [63:0] slot_channels = 64'hFEDC_BA98_7654_3210;
   reg  [9:0]  sample_phase = 10'd0;
+  reg  [9:0]  glitch_width = 10'd0;
+  reg  [15:0] unfiltered_inputs = 16'd0;
   reg  [2:0]  credit_sync = 3'b000;
   reg  [2:0]  credits = BLOCKS_IN_FLIGHT;
   wire        credit_edge = credit_sync[2] ^ credit_sync[1];
@@ -268,6 +272,14 @@ module dla16_top (
       .ready(fast_ready)
   );
 
+  glitch_filter u_glitch_filter (
+      .clk(rclk),
+      .width(glitch_width),
+      .unfiltered(unfiltered_inputs),
+      .samples(fast_samples),
+      .filtered(filtered_samples)
+  );
+
   capture_core u_capture (
       .clk(rclk),
       .enable(capture_run_sync[2]),
@@ -275,7 +287,7 @@ module dla16_top (
       .lanes_log2(lanes_log2),
       .sample_phase(sample_phase),
       .slot_channels(slot_channels),
-      .samples(fast_samples),
+      .samples(filtered_samples),
       .word(capture_word),
       .word_valid(capture_word_valid),
       .rate_supported(capture_rate_supported)
@@ -336,7 +348,6 @@ module dla16_top (
       .seen_lines(seen_lines),
       .stray_words(stray_words),
       .phy_events(phy_events),
-      .dll_follow(dll_follow),
       .reread_toggle(reread_toggle),
       .reread_number(reread_number),
       .reread_result(reread_result),
@@ -406,7 +417,6 @@ module dla16_top (
       .seen_lines(seen_lines),
       .stray_words(stray_words),
       .phy_events(phy_events),
-      .dll_follow(dll_follow),
       .reread_toggle(reread_toggle),
       .reread_number(reread_number),
       .reread_result(reread_result),
@@ -566,6 +576,8 @@ module dla16_top (
       end
       if (access_register == REG_LIGHT) light <= write_value[2:0];
       if (access_register == REG_SAMPLE_PHASE) sample_phase <= write_value[9:0];
+      if (access_register == REG_GLITCH_WIDTH) glitch_width <= write_value[9:0];
+      if (access_register == REG_UNFILTERED_INPUTS) unfiltered_inputs <= write_value;
       if (access_register == REG_ARM && write_value[0]) armed <= 1'b1;
       if (access_register == REG_RATE) rate_code <= write_value[3:0];
       if (access_register == REG_CHANNEL_COUNT) begin
@@ -608,6 +620,8 @@ module dla16_top (
       REG_ADC_LOWEST[7:0]: read_value <= adc_lowest_sync2;
       REG_DESIGN_ID[7:0]: read_value <= DESIGN_ID;
       REG_SAMPLE_PHASE[7:0]: read_value <= {6'd0, sample_phase};
+      REG_GLITCH_WIDTH[7:0]: read_value <= {6'd0, glitch_width};
+      REG_UNFILTERED_INPUTS[7:0]: read_value <= unfiltered_inputs;
       REG_LIGHT[7:0]: read_value <= {13'd0, light};
       REG_GOOD_PACKETS[7:0]: read_value <= good_packets;
       REG_BAD_PACKETS[7:0]: read_value <= bad_packets;

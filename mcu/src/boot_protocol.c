@@ -152,6 +152,17 @@ static uint8_t crc_range(const struct BootHardware* hardware, uint32_t address, 
   return ACCEPTED;
 }
 
+static int write_verified(const struct BootHardware* hardware, uint32_t address, const uint32_t* words,
+                          uint32_t word_count) {
+  uint32_t i;
+  if (hardware->write(address, words, word_count) != 0) return -1;
+  for (i = 0; i < word_count; ++i) {
+    uint32_t stored = 0;
+    if (hardware->read(address + i * 4u, &stored, 1) != 0 || stored != words[i]) return -1;
+  }
+  return 0;
+}
+
 static uint8_t write_chunk(struct BootUpdate* update, const struct BootHardware* hardware, const uint8_t* data,
                            uint32_t length) {
   uint32_t words[BOOT_MAX_CHUNK_BYTES / 4u];
@@ -160,7 +171,8 @@ static uint8_t write_chunk(struct BootUpdate* update, const struct BootHardware*
   uint32_t skip = 0;
   uint32_t i;
   if (update->open != BOOT_OPEN_MCU || length == 0 || length > BOOT_MAX_CHUNK_BYTES ||
-      update->received + length > update->image_size || (update->received & 3u) != 0) {
+      update->received + length > update->image_size || (update->received & 3u) != 0 ||
+      update->received % BOOT_SECTOR_BYTES + length > BOOT_SECTOR_BYTES) {
     return REFUSED;
   }
   for (i = 0; i < word_count; ++i) {
@@ -177,11 +189,16 @@ static uint8_t write_chunk(struct BootUpdate* update, const struct BootHardware*
     update->first_word = words[0];
     skip = 1;
   }
-  if (word_count > skip && hardware->write(address + skip * 4u, words + skip, word_count - skip) != 0) return REFUSED;
+  if (word_count > skip && write_verified(hardware, address + skip * 4u, words + skip, word_count - skip) != 0) {
+    return REFUSED;
+  }
   update->received += length;
   if (update->received == update->image_size) {
     update->open = BOOT_OPEN_NONE;
-    if (hardware->write(BOOT_APP_ADDRESS, &update->first_word, 1) != 0) return REFUSED;
+    if (write_verified(hardware, BOOT_APP_ADDRESS, &update->first_word, 1) != 0) {
+      hardware->erase_sector(BOOT_APP_ADDRESS);
+      return REFUSED;
+    }
   }
   return ACCEPTED;
 }

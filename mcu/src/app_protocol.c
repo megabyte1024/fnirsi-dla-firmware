@@ -8,6 +8,7 @@
 
 #include "data_path.h"
 #include "fpga_steps.h"
+#include "little_endian.h"
 
 #define COMMAND_MARK 0x0Au
 #define CMD_DEVICE_DATA 0x10u
@@ -38,8 +39,6 @@
 #define FRAME_EXIT 0x18u
 #define FRAME_THRESHOLD 0x19u
 #define DEVICE_DATA_BYTES 19u
-#define DEVICE_DATA_GENERATION 7u
-#define DEVICE_DATA_USB3 3u
 #define DEVICE_DATA_NAME 13u
 
 static uint16_t device_data(const struct AppHardware* hardware, uint8_t* reply) {
@@ -48,7 +47,6 @@ static uint16_t device_data(const struct AppHardware* hardware, uint8_t* reply) 
   uint16_t i;
   if (hardware->model != MODEL_DL16 && hardware->model != MODEL_DL32) return APP_REPLY_BYTES;
   for (i = 0; i < DEVICE_DATA_BYTES; ++i) reply[i] = kTemplate[i];
-  reply[DEVICE_DATA_GENERATION] = DEVICE_DATA_USB3;
   if (hardware->model == MODEL_DL32) {
     reply[DEVICE_DATA_NAME + 2] = '3';
     reply[DEVICE_DATA_NAME + 3] = '2';
@@ -101,18 +99,15 @@ uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request,
   return length;
 }
 
-int app_vendor_command(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index) {
-  (void)value;
-  (void)index;
-  if (request != APP_CMD_STREAM_STOP) return 0;
+int app_stop_capture(const struct AppHardware* hardware) {
   hardware->stop_data();
   return fpga_queue_stop(hardware->fpga_queue) == 0;
 }
 
-static uint16_t little_endian16(const uint8_t* bytes) { return (uint16_t)(bytes[0] | (bytes[1] << 8)); }
-
-static uint32_t little_endian32(const uint8_t* bytes) {
-  return (uint32_t)little_endian16(bytes) | ((uint32_t)little_endian16(bytes + 2) << 16);
+int app_vendor_command(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index) {
+  (void)value;
+  (void)index;
+  return request == APP_CMD_STREAM_STOP && app_stop_capture(hardware);
 }
 
 static uint16_t refuse_short(uint8_t command, uint8_t* reply) {
@@ -139,11 +134,7 @@ static uint16_t reply_fpga(uint8_t* reply, uint8_t command, int result) {
 
 static uint16_t fpga_write(const struct AppHardware* hardware, const uint8_t* command, uint16_t length,
                            uint8_t* reply) {
-  if (length < 6) {
-    reply_status(reply, APP_CMD_FPGA_WRITE, 0);
-    reply[3] = APP_FPGA_BAD_LENGTH;
-    return APP_REPLY_BYTES;
-  }
+  if (length < 6) return refuse_short(APP_CMD_FPGA_WRITE, reply);
   return reply_fpga(reply, APP_CMD_FPGA_WRITE,
                     hardware->fpga_write(little_endian16(command + 2), little_endian16(command + 4)));
 }
@@ -152,11 +143,7 @@ static uint16_t fpga_read(const struct AppHardware* hardware, const uint8_t* com
                           uint8_t* reply) {
   uint32_t word = 0;
   int result;
-  if (length < 4) {
-    reply_status(reply, APP_CMD_FPGA_READ, 0);
-    reply[3] = APP_FPGA_BAD_LENGTH;
-    return APP_REPLY_BYTES;
-  }
+  if (length < 4) return refuse_short(APP_CMD_FPGA_READ, reply);
   result = hardware->fpga_read(little_endian16(command + 2), &word);
   reply_fpga(reply, APP_CMD_FPGA_READ, result);
   if (result == 0) put_little_endian(reply + 4, word, 4);
@@ -222,6 +209,7 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
         } else if (fpga_queue_capture_start(hardware->fpga_queue, state->rate_index, state->centivolts,
                                             channel_mask,
                                             little_endian16(payload + START_KEPT_BLOCKS)) != 0) {
+          hardware->fault_start(DATA_FAULT_SETTING_LOST);
           ++state->starts_refused;
         } else {
           note_threshold(state, state->centivolts);
@@ -229,8 +217,7 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
       }
       break;
     case FRAME_STOP:
-      hardware->stop_data();
-      fpga_queue_stop(hardware->fpga_queue);
+      app_stop_capture(hardware);
       break;
     case FRAME_EXIT:
       fpga_queue_exit(hardware->fpga_queue);
@@ -306,9 +293,6 @@ int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb
   if (usb_configured) state->usb_was_configured = 1;
   return state->usb_was_configured || uptime_ms < APP_WATCHDOG_GRACE_MS;
 }
-
-void app_usb_reset(const struct AppHardware* hardware) { hardware->hold_data(); }
-
 
 int app_usb3_should_retry(struct AppState* state, uint32_t uptime_ms, int usb3_link_up) {
   if (usb3_link_up) state->usb3_link_was_up = 1;

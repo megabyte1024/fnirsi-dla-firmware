@@ -13,7 +13,6 @@ MEMORY
 }
 
 fast_code_end = 0x00010000;
-restart_marks_start = 0x00065000;
 stack_top = ORIGIN(RAMS) + LENGTH(RAMS);
 
 SECTIONS
@@ -65,5 +64,4 @@ SECTIONS
 }
 
 ASSERT(image_end <= fast_code_end, "image passes 64 KiB: code above it runs about 8 times slower (USER_MEM)")
-ASSERT(image_end <= restart_marks_start, "image overlaps restart marks sector at 0x65000")
 ASSERT(bss_end <= stack_top - 2048, "less than 2 KiB of stack left in RAMS")

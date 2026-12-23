@@ -4,6 +4,8 @@
 
 #include "fpga_steps.h"
 
+#include "little_endian.h"
+
 #define REG_CONTROL 0x0Bu
 #define CONTROL_STOP 1u
 #define CONTROL_RUN 0u
@@ -18,18 +20,13 @@
 #define THRESHOLD_PERIOD 1000u
 #define THRESHOLD_PULSE_POSITIVE 100u
 #define THRESHOLD_PULSE_NOT_POSITIVE 25u
-#define THRESHOLD_OFFSET_POSITIVE_CENTIVOLTS 52
-#define THRESHOLD_OFFSET_NOT_POSITIVE_CENTIVOLTS 57
+#define THRESHOLD_PULSE_CHANGE_CENTIVOLTS 52
 #define PWM_PORTS 4u
 #define PWM_PORT_FIRST 0x10u
 #define PWM_STOP_ALL 0x14u
 #define PWM_START_BYTES 9u
 #define PWM_FULL_DUTY 100u
-#define PWM_16_MHZ 16000000u
-#define PWM_16_MHZ_TICKS 13u
-#define PWM_19_MHZ 19000000u
-#define PWM_19_MHZ_TICKS 11u
-#define NANOSECONDS_PER_SECOND 1000000000u
+#define PWM_CLOCK_HZ 200000000u
 #define THRESHOLD_STEPS 8u
 #define REG_RATE 0x0Au
 #define RATE_INDEX_FASTEST 14u
@@ -44,7 +41,6 @@
 #define LOOK(light) WRITE(REG_LIGHT, (light))
 #define IDLE_LOOK LOOK(LIGHT_RED)
 #define READY_LOOK LOOK(LIGHT_GREEN)
-#define STOP_AGAIN_WHEN_QUIET {FPGA_STEP_PAUSE, 0u, FPGA_STOP_REPEAT_MS}, WRITE(REG_CONTROL, CONTROL_STOP)
 #define COUNT(steps) ((uint16_t)(sizeof(steps) / sizeof((steps)[0])))
 
 static uint16_t free_steps(const struct FpgaQueue* queue) { return (uint16_t)(FPGA_QUEUE_STEPS - queue->count); }
@@ -81,9 +77,8 @@ int fpga_queue_pop(struct FpgaQueue* queue, struct FpgaStep* step) {
 }
 
 uint32_t fpga_threshold_duty(int16_t centivolts) {
-  const int32_t offset = centivolts > 0 ? 9900 : 2439;
-  const int32_t numerator = ((200 - (int32_t)centivolts) * 15 + offset) * 5;
-  return numerator < 0 ? 0u : (uint32_t)numerator / 66u;
+  const int32_t numerator = (centivolts > THRESHOLD_PULSE_CHANGE_CENTIVOLTS ? 22800 : 10490) - 25 * (int32_t)centivolts;
+  return numerator < 0 ? 0u : (uint32_t)numerator / 22u;
 }
 
 int fpga_queue_startup(struct FpgaQueue* queue) {
@@ -106,13 +101,11 @@ int fpga_queue_stop(struct FpgaQueue* queue) {
   static const struct FpgaStep kSteps[] = {
       WRITE(REG_CONTROL, CONTROL_STOP),
       READY_LOOK,
-      STOP_AGAIN_WHEN_QUIET,
   };
   static const struct FpgaStep kStepsAfterQueuedStart[] = {
       WRITE(REG_CONTROL, CONTROL_STOP),
       {FPGA_STEP_DATA_STOP, 0u, 0u},
       READY_LOOK,
-      STOP_AGAIN_WHEN_QUIET,
   };
   if (data_start_queued(queue)) return push_all(queue, kStepsAfterQueuedStart, COUNT(kStepsAfterQueuedStart));
   return push_all(queue, kSteps, COUNT(kSteps));
@@ -135,14 +128,8 @@ static uint16_t add_write(struct FpgaStep* steps, uint16_t count, uint16_t reg, 
   return (uint16_t)(count + 1u);
 }
 
-static int16_t stock_setting_for_threshold(int16_t centivolts) {
-  const int32_t positive = (int32_t)centivolts - THRESHOLD_OFFSET_POSITIVE_CENTIVOLTS;
-  return (int16_t)(positive > 0 ? positive : (int32_t)centivolts - THRESHOLD_OFFSET_NOT_POSITIVE_CENTIVOLTS);
-}
-
 static uint16_t add_threshold(struct FpgaStep* steps, uint16_t count, int16_t centivolts) {
-  const int16_t setting = stock_setting_for_threshold(centivolts);
-  const uint32_t duty = fpga_threshold_duty(setting);
+  const uint32_t duty = fpga_threshold_duty(centivolts);
   count = add_write(steps, count, REG_THRESHOLD_PERIOD_LOW, THRESHOLD_PERIOD);
   count = add_write(steps, count, 0x37, 0);
   count = add_write(steps, count, 0x38, (uint16_t)(duty & 0xFFFFu));
@@ -150,7 +137,8 @@ static uint16_t add_threshold(struct FpgaStep* steps, uint16_t count, int16_t ce
   count = add_write(steps, count, 0x3A, 100);
   count = add_write(steps, count, 0x3B, 0);
   count = add_write(steps, count, 0x3C,
-                    (uint16_t)(setting > 0 ? THRESHOLD_PULSE_POSITIVE : THRESHOLD_PULSE_NOT_POSITIVE));
+                    (uint16_t)(centivolts > THRESHOLD_PULSE_CHANGE_CENTIVOLTS ? THRESHOLD_PULSE_POSITIVE
+                                                                               : THRESHOLD_PULSE_NOT_POSITIVE));
   return add_write(steps, count, 0x3D, 0);
 }
 
@@ -160,21 +148,12 @@ int fpga_queue_threshold(struct FpgaQueue* queue, int16_t centivolts) {
 }
 
 uint32_t fpga_pwm_period_ticks(uint32_t frequency_hz) {
-  uint32_t nanoseconds;
-  if (frequency_hz == 0) return 0;
-  if (frequency_hz == PWM_16_MHZ) return PWM_16_MHZ_TICKS;
-  if (frequency_hz == PWM_19_MHZ) return PWM_19_MHZ_TICKS;
-  nanoseconds = NANOSECONDS_PER_SECOND / frequency_hz;
-  return (2u * nanoseconds + 5u) / 10u;
+  return frequency_hz == 0 ? 0u : (PWM_CLOCK_HZ + frequency_hz / 2u) / frequency_hz;
 }
 
 static uint32_t pwm_duty_ticks(uint32_t period_ticks, uint32_t duty_percent) {
   const uint32_t duty = duty_percent > PWM_FULL_DUTY ? PWM_FULL_DUTY : duty_percent;
   return (uint32_t)(((uint64_t)duty * period_ticks + PWM_FULL_DUTY / 2u) / PWM_FULL_DUTY);
-}
-
-static uint32_t little_endian32(const uint8_t* bytes) {
-  return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) | ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
 }
 
 static const uint16_t kPwmRegisters[PWM_PORTS][4] = {
@@ -209,24 +188,18 @@ int fpga_queue_pwm(struct FpgaQueue* queue, const uint8_t* payload, uint16_t len
   return push_all(queue, steps, count);
 }
 
-static const struct FpgaStep kCaptureLook[] = {LOOK(LIGHT_BLUE)};
-
-static const struct FpgaStep kStartEnd[] = {
-    WRITE(REG_ARM, 1),
-    WRITE(REG_CONTROL, CONTROL_RUN),
-};
-
+#define START_END_STEPS 2u
+#define CAPTURE_LOOK_STEPS 1u
 #define CAPTURE_START_STEPS \
-  (1u + THRESHOLD_STEPS + 2u + CHANNELS / 2u + KEPT_BLOCKS_STEPS + COUNT(kCaptureLook) + 1u + COUNT(kStartEnd))
+  (1u + THRESHOLD_STEPS + 2u + CHANNELS / 2u + KEPT_BLOCKS_STEPS + CAPTURE_LOOK_STEPS + 1u + START_END_STEPS)
 
 static void put(struct FpgaQueue* queue, uint8_t kind, uint16_t reg, uint16_t value) {
   const struct FpgaStep step = {kind, reg, value};
   push_unchecked(queue, &step);
 }
 
-static void put_all(struct FpgaQueue* queue, const struct FpgaStep* steps, uint16_t count) {
-  uint16_t i;
-  for (i = 0; i < count; ++i) push_unchecked(queue, &steps[i]);
+static void put_setting(struct FpgaQueue* queue, uint16_t reg, uint16_t value) {
+  put(queue, FPGA_STEP_START_SETTING, reg, value);
 }
 
 static const uint16_t kSampleSpacingNsOfRateCode[RATE_INDEX_FASTEST + 1u] = {1,  2,  4,  5,   8,   10,   20, 25,
@@ -274,26 +247,28 @@ static void put_channel_order(struct FpgaQueue* queue, uint16_t mask) {
     if (!channel_selected(mask, channel)) order[filled++] = channel;
   }
   for (i = 0; i < CHANNELS / 2u; ++i) {
-    put(queue, FPGA_STEP_WRITE, (uint16_t)(REG_CHANNEL_ORDER_FIRST + i),
-        (uint16_t)(order[2u * i] | (order[2u * i + 1u] << 8)));
+    put_setting(queue, (uint16_t)(REG_CHANNEL_ORDER_FIRST + i),
+                (uint16_t)(order[2u * i] | (order[2u * i + 1u] << 8)));
   }
 }
 
 int fpga_queue_capture_start(struct FpgaQueue* queue, uint8_t rate_index, int16_t centivolts,
                              uint16_t channel_mask, uint16_t kept_blocks) {
   struct FpgaStep threshold[THRESHOLD_STEPS];
+  uint16_t i;
   if (free_steps(queue) < CAPTURE_START_STEPS) return -1;
   add_threshold(threshold, 0, centivolts);
-  put(queue, FPGA_STEP_WRITE, REG_CONTROL, CONTROL_STOP);
-  put_all(queue, threshold, THRESHOLD_STEPS);
-  put(queue, FPGA_STEP_WRITE, REG_RATE,
-      rate_index <= RATE_INDEX_FASTEST ? (uint16_t)(RATE_INDEX_FASTEST - rate_index) : 0u);
-  put(queue, FPGA_STEP_WRITE, REG_CHANNEL_COUNT, channel_count_code(channel_mask));
+  put(queue, FPGA_STEP_START_BEGIN, REG_CONTROL, CONTROL_STOP);
+  for (i = 0; i < THRESHOLD_STEPS; ++i) put_setting(queue, threshold[i].reg, threshold[i].value);
+  put_setting(queue, REG_RATE,
+              rate_index <= RATE_INDEX_FASTEST ? (uint16_t)(RATE_INDEX_FASTEST - rate_index) : 0u);
+  put_setting(queue, REG_CHANNEL_COUNT, channel_count_code(channel_mask));
   put_channel_order(queue, channel_mask);
-  put(queue, FPGA_STEP_WRITE, REG_KEPT_BLOCKS, kept_blocks);
-  put_all(queue, kCaptureLook, COUNT(kCaptureLook));
+  put_setting(queue, REG_KEPT_BLOCKS, kept_blocks);
+  put_setting(queue, REG_LIGHT, LIGHT_BLUE);
   put(queue, FPGA_STEP_DATA_START, 0, kept_blocks);
-  put_all(queue, kStartEnd, COUNT(kStartEnd));
+  put_setting(queue, REG_ARM, 1);
+  put_setting(queue, REG_CONTROL, CONTROL_RUN);
   return 0;
 }
 
@@ -302,19 +277,37 @@ int fpga_capture_supported(uint8_t rate_index, uint16_t channel_mask) {
   return selected_lanes(channel_mask) <= 2u * kSampleSpacingNsOfRateCode[RATE_INDEX_FASTEST - rate_index];
 }
 
+static int write_or_repeat(const struct FpgaPort* port, const struct FpgaStep* step) {
+  return port->write(step->reg, step->value) == 0 || port->write(step->reg, step->value) == 0;
+}
+
+static void drop_rest_of_start(struct FpgaQueue* queue) {
+  struct FpgaStep dropped;
+  while (queue->count != 0 && (queue->steps[queue->head].kind == FPGA_STEP_START_SETTING ||
+                               queue->steps[queue->head].kind == FPGA_STEP_DATA_START)) {
+    fpga_queue_pop(queue, &dropped);
+  }
+}
+
 void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const struct FpgaPort* port) {
   struct FpgaStep step;
   if (runner->waiting) {
     uint16_t design = 0;
-    const int answered = runner->awaited_design != 0u && port->read(REG_DESIGN_ID, &design) == 0 &&
-                         design == runner->awaited_design;
+    const int answered = port->read(REG_DESIGN_ID, &design) == 0 && design == runner->awaited_design;
     if (!answered && (uint32_t)(port->now_ms() - runner->wait_start_ms) < runner->wait_ms) return;
     runner->waiting = 0;
   }
   while (fpga_queue_pop(queue, &step) == 0) {
     switch (step.kind) {
       case FPGA_STEP_WRITE:
-        if (port->write(step.reg, step.value) != 0) port->write(step.reg, step.value);
+        write_or_repeat(port, &step);
+        break;
+      case FPGA_STEP_START_BEGIN:
+      case FPGA_STEP_START_SETTING:
+        if (!write_or_repeat(port, &step)) {
+          drop_rest_of_start(queue);
+          port->start_failed();
+        }
         break;
       case FPGA_STEP_DATA_START:
         port->start_data(step.value);
@@ -322,7 +315,7 @@ void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const 
       case FPGA_STEP_DATA_STOP:
         port->stop_data();
         break;
-      default:
+      case FPGA_STEP_AWAIT_DESIGN:
         runner->wait_start_ms = port->now_ms();
         runner->wait_ms = step.value;
         runner->awaited_design = step.reg;
