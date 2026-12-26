@@ -4,26 +4,28 @@
 
 `timescale 1 ns / 1 ps
 
-module glitch_filter (
+module glitch_filter #(
+    parameter integer CHANNELS = 16
+) (
     input  wire         clk,
     input  wire [9:0]   width,
-    input  wire [15:0]  unfiltered,
-    input  wire [127:0] samples,
-    output reg  [127:0] filtered = 128'd0
+    input  wire [CHANNELS-1:0] unfiltered,
+    input  wire [CHANNELS*8-1:0] samples,
+    output reg  [CHANNELS*8-1:0] filtered = {CHANNELS*8{1'b0}}
 );
 
   reg  [79:0]  still_needed_after = 80'd0;
   reg  [7:0]   width_is = 8'd0;
 
-  reg  [127:0] recent_words [0:127];
+  reg  [CHANNELS*8-1:0] recent_words [0:127];
   reg  [6:0]   write_index = 7'd0;
-  reg  [127:0] word_to_store = 128'd0;
+  reg  [CHANNELS*8-1:0] word_to_store = {CHANNELS*8{1'b0}};
   reg  [6:0]   delay_words = 7'd0;
   reg  [2:0]   delay_samples = 3'd0;
-  reg  [15:0]  passes_unfiltered = 16'd0;
-  reg  [127:0] delayed_word = 128'd0;
-  reg  [127:0] delayed_word_later = 128'd0;
-  reg  [127:0] delayed_word_before = 128'd0;
+  reg  [CHANNELS-1:0] passes_unfiltered = {CHANNELS{1'b0}};
+  reg  [CHANNELS*8-1:0] delayed_word = {CHANNELS*8{1'b0}};
+  reg  [CHANNELS*8-1:0] delayed_word_later = {CHANNELS*8{1'b0}};
+  reg  [CHANNELS*8-1:0] delayed_word_before = {CHANNELS*8{1'b0}};
 
   wire [9:0]   filter_delay = width > 10'd1 ? width - 10'd1 : 10'd0;
 
@@ -51,7 +53,7 @@ module glitch_filter (
   genvar bit_number;
   genvar length;
   generate
-    for (channel = 0; channel < 16; channel = channel + 1) begin : per_channel
+    for (channel = 0; channel < CHANNELS; channel = channel + 1) begin : per_channel
       reg  [7:0] word = 8'd0;
       reg  [7:0] compared_word = 8'd0;
       reg  [7:0] same_as_before = 8'd0;

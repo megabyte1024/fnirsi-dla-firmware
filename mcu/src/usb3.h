@@ -18,6 +18,7 @@ void usb3_interrupt(void);
 void usb3_link_interrupt(void);
 int usb3_configured(void);
 int usb3_link_up(void);
+int usb3_enumerated(void);
 int usb3_take_reset(void);
 void usb3_stop(void);
 void usb3_command_reply(const uint8_t* reply, uint16_t length);

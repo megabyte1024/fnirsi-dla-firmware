@@ -4,16 +4,18 @@
 
 `timescale 1 ns / 1 ps
 
-module fast_inputs (
+module fast_inputs #(
+    parameter integer CHANNELS = 16
+) (
     input  wire          clk_ref,
     input  wire          ref_locked,
-    input  wire [15:0]   pads,
+    input  wire [CHANNELS-1:0] pads,
     output wire          rclk,
-    output reg  [127:0]  samples = 128'd0,
+    output reg  [CHANNELS*8-1:0] samples = {CHANNELS*8{1'b0}},
     output reg           ready = 1'b0
 );
 
-  localparam [15:0] BANK_R1_CHANNELS = 16'h0305;
+  localparam [CHANNELS-1:0] BANK_R1_CHANNELS = CHANNELS == 32 ? 32'h00FF_017F : 32'h0000_0305;
   localparam integer BANK_R2_DELAY_SAMPLES = 2;
   localparam [7:0]  STEP_RELEASE_RESET = 8'h40;
   localparam [7:0]  STEP_OPEN_GATE = 8'h80;
@@ -26,8 +28,8 @@ module fast_inputs (
   wire locked_r1;
   wire locked_r2;
   wire rclk_raw;
-  wire [127:0] deserialized;
-  reg  [127:0] previous = 128'd0;
+  wire [CHANNELS*8-1:0] deserialized;
+  reg  [CHANNELS*8-1:0] previous = {CHANNELS*8{1'b0}};
 
   reg  [1:0] locked_sync = 2'b00;
   reg  [7:0] step = 8'd0;
@@ -50,7 +52,7 @@ module fast_inputs (
 
   genvar channel;
   generate
-    for (channel = 0; channel < 16; channel = channel + 1) begin : input_channel
+    for (channel = 0; channel < CHANNELS; channel = channel + 1) begin : input_channel
       GTP_ISERDES #(.ISERDES_MODE("IDES8"), .GRS_EN("FALSE"), .LRS_EN("TRUE")) u_deserializer (
           .DI(pads[channel]),
           .ICLK(1'b0),
@@ -68,7 +70,7 @@ module fast_inputs (
 
   always @(posedge rclk) begin
     previous <= deserialized;
-    for (lane = 0; lane < 16; lane = lane + 1) begin
+    for (lane = 0; lane < CHANNELS; lane = lane + 1) begin
       if (BANK_R1_CHANNELS[lane]) samples[lane*8 +: 8] <= deserialized[lane*8 +: 8];
       else samples[lane*8 +: 8] <= {deserialized[lane*8 +: 8 - BANK_R2_DELAY_SAMPLES],
                                     previous[lane*8 + 8 - BANK_R2_DELAY_SAMPLES +: BANK_R2_DELAY_SAMPLES]};

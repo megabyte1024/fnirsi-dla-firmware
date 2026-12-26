@@ -5,7 +5,8 @@
 `timescale 1 ns / 1 ps
 
 module ddr3_phy #(
-    parameter [23:0] WL_STEP_START = 24'd0
+    parameter [23:0] WL_STEP_START = 24'd0,
+    parameter [5:0]  READ_CLK_CTRL_START = 6'd0
 ) (
     input  wire          clk_ref,
     input  wire          ref_locked,
@@ -89,7 +90,7 @@ module ddr3_phy #(
   reg  [1:0]  training_reset_sync = 2'b00;
   reg         training_reset_released = 1'b0;
   reg  [23:0] wl_step_q = WL_STEP_START;
-  reg  [5:0]  read_clk_ctrl_q = 6'd0;
+  reg  [5:0]  read_clk_ctrl_q = READ_CLK_CTRL_START;
   reg  [1:0]  r_load_n_q = 2'b11;
   reg  [1:0]  r_move_q = 2'b00;
   reg  [1:0]  r_direction_q = 2'b00;

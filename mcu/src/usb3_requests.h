@@ -54,6 +54,7 @@ struct Usb3Answer {
 void usb3_setup_parse(const uint8_t bytes[8], struct Usb3Setup* setup);
 int usb3_setup_is_standard(const struct Usb3Setup* setup);
 int usb3_setup_is_in(const struct Usb3Setup* setup);
+int usb3_setup_ends_enumeration(const struct Usb3Setup* setup, const struct Usb3Descriptors* descriptors);
 struct Usb3Answer usb3_standard_answer(const struct Usb3Setup* setup, const struct Usb3Descriptors* descriptors,
                                        struct Usb3DeviceStatus* status, uint8_t scratch[2]);
 struct Usb3Answer usb3_vendor_answer(const struct Usb3Setup* setup, Usb3VendorCommandHandler command,

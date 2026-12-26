@@ -9,6 +9,7 @@
 #include "data_path.h"
 #include "fpga_steps.h"
 #include "little_endian.h"
+#include "model.h"
 
 #define COMMAND_MARK 0x0Au
 #define CMD_DEVICE_DATA 0x10u
@@ -17,8 +18,6 @@
 #define CMD_BOOT_SELECT 0x89u
 #define CMD_RESET 0x90u
 #define BOOTLOADER_NEXT 1u
-#define MODEL_DL32 0xFAu
-#define MODEL_DL16 0xFCu
 #define CMD_STATUS_LIGHT 0x87u
 #define FRAME_MARK_OFFSET 8u
 #define FRAME_HEADER_BYTES 12u
@@ -33,6 +32,8 @@
 #define START_PACKED 3u
 #define START_KEPT_BLOCKS 4u
 #define START_BYTES 6u
+#define START_CHANNEL_MASK_HIGH 6u
+#define START_BYTES_DL32 8u
 #define START_PACKED_BIT 0x01u
 #define START_COMPRESS_BIT 0x08u
 #define FRAME_PWM 0x17u
@@ -181,6 +182,12 @@ static uint16_t usb_drop(struct AppState* state, const uint8_t* command, uint16_
   return APP_REPLY_BYTES;
 }
 
+static uint32_t start_channel_mask(uint8_t model, const uint8_t* payload, uint16_t payload_length) {
+  const uint32_t mask = little_endian16(payload + START_CHANNEL_MASK);
+  if (model != MODEL_DL32 || payload_length < START_BYTES_DL32) return mask;
+  return mask | ((uint32_t)little_endian16(payload + START_CHANNEL_MASK_HIGH) << 16);
+}
+
 static void handle_frame(struct AppState* state, const struct AppHardware* hardware, const uint8_t* packet,
                          uint16_t length) {
   const uint16_t length_field = little_endian16(packet + 10);
@@ -199,15 +206,15 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
     case FRAME_START:
       if (payload_length >= START_BYTES) {
         const uint8_t asked = payload[START_PACKED];
-        const uint16_t channel_mask = little_endian16(payload + START_CHANNEL_MASK);
+        const uint32_t channel_mask = start_channel_mask(hardware->model, payload, payload_length);
         if ((asked & (START_PACKED_BIT | START_COMPRESS_BIT)) != 0u) {
           hardware->fault_start(DATA_FAULT_PACKED_UNSUPPORTED);
           ++state->starts_refused;
         } else if (!fpga_capture_supported(state->rate_index, channel_mask)) {
           hardware->fault_start(DATA_FAULT_RATE_UNSUPPORTED);
           ++state->starts_refused;
-        } else if (fpga_queue_capture_start(hardware->fpga_queue, state->rate_index, state->centivolts,
-                                            channel_mask,
+        } else if (fpga_queue_capture_start(hardware->fpga_queue, fpga_design_for_model(hardware->model),
+                                            state->rate_index, state->centivolts, channel_mask,
                                             little_endian16(payload + START_KEPT_BLOCKS)) != 0) {
           hardware->fault_start(DATA_FAULT_SETTING_LOST);
           ++state->starts_refused;
@@ -289,9 +296,9 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
   }
 }
 
-int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_configured) {
-  if (usb_configured) state->usb_was_configured = 1;
-  return state->usb_was_configured || uptime_ms < APP_WATCHDOG_GRACE_MS;
+int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_enumerated) {
+  if (usb_enumerated) state->usb_was_enumerated = 1;
+  return state->usb_was_enumerated || uptime_ms < APP_WATCHDOG_GRACE_MS;
 }
 
 int app_usb3_should_retry(struct AppState* state, uint32_t uptime_ms, int usb3_link_up) {
