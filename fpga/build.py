@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
-"""Build FPGA image of DLA-16 with Pango Design Suite.
+"""Build FPGA image of DLA-16 or DLA-32 with Pango Design Suite.
 
-usage: python fpga/build.py [--pds-bin DIR] [--jobs N]
-Result: build-fpga/dla16_fpga.bin. --pds-bin: folder of PDS programs (default C:/pango/PDS_2022.2-SP3/bin, or
-environment variable PDS_BIN). --jobs: most PDS processes run at once (default and most: physical CPU cores).
+usage: python fpga/build.py [--model 16|32] [--pds-bin DIR] [--jobs N]
+Result: build-fpga/dla16_fpga.bin, or build-fpga-32/dla32_fpga.bin with --model 32. --pds-bin: folder of PDS programs
+(default C:/pango/PDS_2022.2-SP3/bin, or environment variable PDS_BIN). --jobs: most PDS processes run at once (default
+and most: physical CPU cores).
 """
 import argparse
 import concurrent.futures
@@ -12,11 +13,11 @@ import re
 import shutil
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_PDS_BIN = Path("C:/pango/PDS_2022.2-SP3/bin")
 TOP_MODULE = "dla16_top"
-IMAGE_MARK = b"megabyte DLA16 FPGA"
 PLACEMENT_SEEDS = (8, 4, None, 6, 7, 3, 5, 2)
 TIMING_MET = "All Constraints Met."
 TIMING_VIOLATED = "Slack (VIOLATED)"
@@ -44,6 +45,17 @@ ANY_CELL = re.compile(r"\n    (V_\w+)\s[^;]*?\\(\S+)\s+\(\s*\n((?:\s*\.\w+ \([^\
 ANY_CELL_PIN = re.compile(r"\.(\w+) \((.*?)\s*\)\s*[,)]")
 ANY_CELL_DELAY = re.compile(r"\( ((?:PORT|IOPATH) \S+(?: \S+)?) \((\d+)\) \((\d+)\) \)")
 PASS_THROUGH_PIN = re.compile(r"\.([A-Z0-9]+) \((.*?)\s*\)\s*[,)]")
+
+
+@dataclass(frozen=True)
+class Model:
+    name: str
+    out: str
+    compile_options: str = ""
+
+
+MODELS = {16: Model("dla16", "build-fpga"),
+          32: Model("dla32", "build-fpga-32", " -defined_parameters {CHANNELS 32}")}
 
 
 def pass_throughs_by_select(sim_text: str):
@@ -182,15 +194,17 @@ def mcu_lines_safe(sim_text: str, sdf_text: str) -> bool:
     return min(mcu_line_margins(sim_text, sdf_text).values()) >= MCU_LINE_MARGIN_LIMIT_PS
 
 
-def design_id(top_text: str) -> str:
-    match = re.search(r"localparam\s+\[15:0\]\s+DESIGN_ID\s*=\s*16'h([0-9A-Fa-f]{4})\s*;", top_text)
+def design_id(top_text: str, model: Model) -> str:
+    name = f"DESIGN_ID_{model.name.upper()}"
+    match = re.search(rf"localparam\s+\[15:0\]\s+{name}\s*=\s*16'h([0-9A-Fa-f]{{4}})\s*;", top_text)
     if match is None:
-        raise ValueError("no DESIGN_ID in fpga/rtl/dla16_top.v")
+        raise ValueError(f"no {name} in fpga/rtl/dla16_top.v")
     return match.group(1).upper()
 
 
-def marked_image(bitstream: bytes, top_text: str) -> bytes:
-    return bitstream + IMAGE_MARK + f" design {design_id(top_text)}".encode("ascii")
+def marked_image(bitstream: bytes, top_text: str, model: Model) -> bytes:
+    mark = f"megabyte {model.name.upper()} FPGA design {design_id(top_text, model)}"
+    return bitstream + mark.encode("ascii")
 
 
 def routing_stalled(log_text: str) -> bool:
@@ -238,8 +252,8 @@ def first_seed_meeting_timing(try_seed, parallel: int = 1, stop_seeds=None):
     return False, None
 
 
-def kept_timing_report(out: Path) -> Path:
-    return out / "dla16_fpga.rtr"
+def kept_timing_report(out: Path, model: Model) -> Path:
+    return out / f"{model.name}_fpga.rtr"
 
 
 def seed_work(out: Path, seed: int | None) -> Path:
@@ -259,12 +273,12 @@ def physical_cores(repo: Path) -> int:
     return int(output.split()[-1])
 
 
-def build_script(fpga: Path, seed: int | None = None) -> str:
+def build_script(fpga: Path, model: Model, seed: int | None = None) -> str:
     designs = "".join(f'add_design "{path.as_posix()}"\n' for path in sorted((fpga / "rtl").glob("*.v")))
     placement = "pnr -mode performance -plc_decongestion 4 -dc_duplication TRUE" + ("" if seed is None else f" -gplace_seed {seed}") + "\n"
-    return (f'{designs}add_constraint "{(fpga / "constraints" / "dla16.fdc").as_posix()}"\n'
+    return (f'{designs}add_constraint "{(fpga / "constraints" / f"{model.name}.fdc").as_posix()}"\n'
             "set_arch -family Logos -device PGL22G -speedgrade -6 -package MBG324\n"
-            f"compile -top_module {TOP_MODULE}\n"
+            f"compile -top_module {TOP_MODULE}{model.compile_options}\n"
             "synthesize -ads -fanout_guide 200\n"
             "dev_map\n"
             f"{placement}"
@@ -280,7 +294,7 @@ BUILD_FAILED = "build failed, see {log}"
 USER_MESSAGES = (BUILT, TIMING_NOT_MET, DOES_NOT_FIT, BUILD_FAILED)
 
 
-def seed_runner(fpga: Path, out: Path, pds_bin: Path):
+def seed_runner(fpga: Path, model: Model, out: Path, pds_bin: Path):
     processes = {}
     stopped = set()
 
@@ -292,12 +306,12 @@ def seed_runner(fpga: Path, out: Path, pds_bin: Path):
         report = work / "report_timing" / f"{TOP_MODULE}.rtr"
         shutil.rmtree(work, ignore_errors=True)
         work.mkdir(parents=True)
-        script.write_text(build_script(fpga, seed), newline="\n")
+        script.write_text(build_script(fpga, model, seed), newline="\n")
         if seed in stopped:
             return "build failed"
         with log.open("w") as output:
             process = subprocess.Popen([str(pds_bin / "pds_shell.exe"), "-file", str(script), "-work_dir",
-                                        str(work), "-project_name", "dla16"], cwd=work, stdout=output,
+                                        str(work), "-project_name", model.name], cwd=work, stdout=output,
                                        stderr=subprocess.STDOUT)
             processes[seed] = process
             while True:
@@ -329,28 +343,30 @@ def seed_runner(fpga: Path, out: Path, pds_bin: Path):
     return try_seed, stop_seeds
 
 
-def clear_image(out: Path) -> None:
-    (out / "dla16_fpga.bin").unlink(missing_ok=True)
-    kept_timing_report(out).unlink(missing_ok=True)
+def clear_image(out: Path, model: Model) -> None:
+    (out / f"{model.name}_fpga.bin").unlink(missing_ok=True)
+    kept_timing_report(out, model).unlink(missing_ok=True)
 
 
-def write_image(fpga: Path, out: Path, seed: int | None) -> int:
+def write_image(fpga: Path, model: Model, out: Path, seed: int | None) -> int:
     image = seed_work(out, seed) / "generate_bitstream" / f"{TOP_MODULE}.bin"
-    marked = marked_image(image.read_bytes(), (fpga / "rtl" / f"{TOP_MODULE}.v").read_text())
-    shutil.copyfile(seed_work(out, seed) / "report_timing" / f"{TOP_MODULE}.rtr", kept_timing_report(out))
-    (out / "dla16_fpga.bin").write_bytes(marked)
+    marked = marked_image(image.read_bytes(), (fpga / "rtl" / f"{TOP_MODULE}.v").read_text(), model)
+    shutil.copyfile(seed_work(out, seed) / "report_timing" / f"{TOP_MODULE}.rtr", kept_timing_report(out, model))
+    (out / f"{model.name}_fpga.bin").write_bytes(marked)
     return len(marked)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build FPGA image of DLA-16")
+    parser = argparse.ArgumentParser(description="Build FPGA image of DLA-16 or DLA-32")
+    parser.add_argument("--model", type=int, choices=sorted(MODELS), default=16, help="channel count of analyzer")
     parser.add_argument("--pds-bin", type=Path, default=Path(os.environ.get("PDS_BIN", DEFAULT_PDS_BIN)))
     parser.add_argument("--jobs", type=int, help="most PDS processes run at once (default and most: physical CPU cores)")
     args = parser.parse_args()
     fpga = Path(__file__).resolve().parent
-    out = fpga.parent / "build-fpga"
-    try_seed, stop_seeds = seed_runner(fpga, out, args.pds_bin)
-    clear_image(out)
+    model = MODELS[args.model]
+    out = fpga.parent / model.out
+    try_seed, stop_seeds = seed_runner(fpga, model, out, args.pds_bin)
+    clear_image(out, model)
     try:
         met, seed = first_seed_meeting_timing(try_seed, build_jobs(args.jobs, physical_cores(fpga.parent)), stop_seeds)
     except RoutingStalled:
@@ -362,8 +378,8 @@ def main() -> int:
     if not met:
         print(TIMING_NOT_MET.format(out=out))
         return 1
-    size = write_image(fpga, out, seed)
-    print(BUILT.format(image=out / "dla16_fpga.bin", size=size))
+    size = write_image(fpga, model, out, seed)
+    print(BUILT.format(image=out / f"{model.name}_fpga.bin", size=size))
     return 0
 
 
