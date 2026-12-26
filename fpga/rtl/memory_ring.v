@@ -4,7 +4,9 @@
 
 `timescale 1 ns / 1 ps
 
-module memory_ring (
+module memory_ring #(
+    parameter integer CHANNELS = 16
+) (
     input  wire          clk_ref,
     input  wire          ref_locked,
     output wire          clk_core,
@@ -113,7 +115,8 @@ module memory_ring (
   localparam [1:0]  DQ_SKEW = 2'd0;
   localparam [1:0]  DQS_SKEW = 2'd1;
   localparam [5:0]  GATE_DELAY = 6'd9;
-  localparam [3:0]  GATE_LENGTH = 4'd5;
+  localparam [3:0]  GATE_LENGTH = CHANNELS == 32 ? 4'd4 : 4'd5;
+  localparam [5:0]  READ_CLK_CTRL = CHANNELS == 32 ? {3'd3, 3'd3} : 6'd0;
   localparam [23:0] WRITE_LEVEL_STEPS = {8'd28, 8'd0, 8'd28};
   localparam [1:0]  VALID_SHIFT = 2'd1;
 
@@ -831,7 +834,7 @@ module memory_ring (
       .overflow(align_overflow)
   );
 
-  ddr3_phy #(.WL_STEP_START(WRITE_LEVEL_STEPS)) u_phy (
+  ddr3_phy #(.WL_STEP_START(WRITE_LEVEL_STEPS), .READ_CLK_CTRL_START(READ_CLK_CTRL)) u_phy (
       .clk_ref(clk_ref),
       .ref_locked(ref_locked),
       .restart_toggle(phy_restart),
@@ -854,7 +857,7 @@ module memory_ring (
       .dqs_out(dqs_out),
       .dqs_oe(dqs_oe),
       .gate(gate),
-      .read_clk_ctrl(6'd0),
+      .read_clk_ctrl(READ_CLK_CTRL),
       .wl_step(WRITE_LEVEL_STEPS),
       .r_load_n(load_n),
       .r_move(r_move),

@@ -325,7 +325,7 @@ module dla16_top #(
       .read_head(queue_head)
   );
 
-  memory_ring u_ring (
+  memory_ring #(.CHANNELS(CHANNELS)) u_ring (
       .clk_ref(clk_ref),
       .ref_locked(pll_locked),
       .clk_core(clk_core),
