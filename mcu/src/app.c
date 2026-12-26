@@ -87,8 +87,8 @@ static int queued_read(uint16_t reg, uint16_t* value) {
 
 static struct AppState state;
 
-static void start_failed(void) {
-  data_link_fault_start(DATA_FAULT_SETTING_LOST);
+static void start_failed(uint8_t fault) {
+  data_link_fault_start(fault);
   app_forget_threshold(&state);
 }
 
@@ -235,7 +235,7 @@ int main(void) {
   blackbox_log(0x5B, reset_cause());
   clock_init();
   fpga_link_init();
-  fpga_queue_startup(&fpga_queue);
+  fpga_queue_startup(&fpga_queue, fpga_design_for_model(hardware.model));
   // A read that the FPGA does not answer blocks for milliseconds, and USB 3 needs answers within microseconds.
   do {
     uptime_advance();
