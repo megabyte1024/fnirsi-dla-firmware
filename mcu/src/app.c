@@ -236,6 +236,12 @@ int main(void) {
   clock_init();
   fpga_link_init();
   fpga_queue_startup(&fpga_queue);
+  // A read that the FPGA does not answer blocks for milliseconds, and USB 3 needs answers within microseconds.
+  do {
+    uptime_advance();
+    fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
+    watchdog_feed();
+  } while (fpga_runner.waiting);
   usb3_init(handle, vendor, vendor_command);
   interrupts_on();
   uint8_t reported = 0;
@@ -288,7 +294,7 @@ int main(void) {
       usb3_sample_nudge();
     }
     interrupts_on();
-    if (app_watchdog_should_feed(&state, now_ms, usb3_configured())) {
+    if (app_watchdog_should_feed(&state, now_ms, usb3_enumerated())) {
       watchdog_feed();
     } else if (!reported) {
       uart_write("app: watchdog no longer fed\r\n");

@@ -78,6 +78,16 @@ static struct Usb3Answer descriptor(const struct Usb3Setup* setup, const struct 
   return data(descriptors->strings[index], descriptors->strings[index][0], setup->length);
 }
 
+int usb3_setup_ends_enumeration(const struct Usb3Setup* setup, const struct Usb3Descriptors* descriptors) {
+  const uint8_t type = (uint8_t)(setup->value >> 8);
+  const uint8_t index = (uint8_t)setup->value;
+  if (!usb3_setup_is_standard(setup)) return 0;
+  if (setup->request == kSetConfiguration) return setup->value == kConfigurationValue;
+  if (setup->request != kGetDescriptor) return 0;
+  if (type == kDescriptorConfig) return setup->length >= total_length(descriptors->config);
+  return type == kDescriptorString && index != 0 && index < descriptors->string_count;
+}
+
 static struct Usb3Answer two_bytes(uint8_t* scratch, uint8_t low, uint16_t asked) {
   scratch[0] = low;
   scratch[1] = 0;

@@ -289,9 +289,9 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
   }
 }
 
-int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_configured) {
-  if (usb_configured) state->usb_was_configured = 1;
-  return state->usb_was_configured || uptime_ms < APP_WATCHDOG_GRACE_MS;
+int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_enumerated) {
+  if (usb_enumerated) state->usb_was_enumerated = 1;
+  return state->usb_was_enumerated || uptime_ms < APP_WATCHDOG_GRACE_MS;
 }
 
 int app_usb3_should_retry(struct AppState* state, uint32_t uptime_ms, int usb3_link_up) {
