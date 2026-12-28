@@ -238,12 +238,11 @@ int main(void) {
   clock_init();
   fpga_link_init();
   fpga_queue_startup(&fpga_queue, fpga_design_for_model(hardware.model));
-  // WHY: Start USB 3 after this loop: an unanswered FPGA read blocks longer than USB 3 may wait for a reply.
-  do {
+  for (bool fpga_read_may_block_usb3 = true; fpga_read_may_block_usb3; fpga_read_may_block_usb3 = fpga_runner.waiting) {
     uptime_advance();
     fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
     watchdog_feed();
-  } while (fpga_runner.waiting);
+  }
   usb3_init(handle, vendor, vendor_command);
   const uint32_t usb3_started_ms = uptime_advance();
   interrupts_on();
