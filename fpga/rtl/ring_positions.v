@@ -37,6 +37,7 @@ module ring_positions (
     input  wire [15:0]  reread_result,
     output reg          restart_toggle = 1'b0,
     input  wire [7:0]   restarts,
+    input  wire [31:0]  read_window,
     output reg          skip_enable = 1'b0,
     output reg  [2:0]   skip_target = 3'd0,
     input  wire [2:0]   fifo_read_block
@@ -46,6 +47,8 @@ module ring_positions (
   localparam [7:0] REG_REREAD_HIGH = 8'hB5;
   localparam [7:0] REG_REREAD_RESULT = 8'hB6;
   localparam [7:0] REG_RESTART = 8'hB7;
+  localparam [7:0] REG_WINDOW_FOUND = 8'hB8;
+  localparam [7:0] REG_WINDOW_IN_USE = 8'hB9;
   localparam [7:0] REG_PHY_EVENTS = 8'hBA;
   localparam [7:0] REG_SEEN_INDEX = 8'hBC;
   localparam [7:0] REG_SEEN_WORD = 8'hBD;
@@ -240,6 +243,8 @@ module ring_positions (
       REG_SEEN_INDEX: read_value <= {11'd0, seen_index};
       REG_SEEN_WORD: read_value <= seen_lines[seen_index*16 +: 16];
       REG_STRAY_WORDS: read_value <= stray_words;
+      REG_WINDOW_FOUND: read_value <= read_window[15:0];
+      REG_WINDOW_IN_USE: read_value <= read_window[31:16];
       REG_PHY_EVENTS: read_value <= {12'd0, phy_events};
       REG_STATE: read_value <= {9'd0, rewind_refused, rewind_pending, memory_fault, overflow, state_sync1[2],
                                 check_failed, memory_ready};

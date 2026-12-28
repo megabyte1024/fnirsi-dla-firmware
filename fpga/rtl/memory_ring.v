@@ -4,9 +4,7 @@
 
 `timescale 1 ns / 1 ps
 
-module memory_ring #(
-    parameter integer CHANNELS = 16
-) (
+module memory_ring (
     input  wire          clk_ref,
     input  wire          ref_locked,
     output wire          clk_core,
@@ -40,6 +38,7 @@ module memory_ring #(
     output wire [15:0]   reread_result,
     input  wire          restart_toggle,
     output reg  [7:0]    restarts = 8'd0,
+    output wire [31:0]   read_window,
     output wire          ddr_reset_n,
     output wire          ddr_cke,
     output wire          ddr_ck_p,
@@ -100,6 +99,7 @@ module memory_ring #(
   localparam [3:0]  START_READY = 4'd7;
   localparam [3:0]  START_FAILED = 4'd8;
   localparam [3:0]  START_RESTART = 4'd9;
+  localparam [3:0]  START_SEARCH = 4'd10;
 
   localparam [2:0]  EYE_LOAD = 3'd0;
   localparam [2:0]  EYE_HOLD = 3'd1;
@@ -114,9 +114,7 @@ module memory_ring #(
   localparam [5:0]  WRITE_DELAY = 6'd19;
   localparam [1:0]  DQ_SKEW = 2'd0;
   localparam [1:0]  DQS_SKEW = 2'd1;
-  localparam [5:0]  GATE_DELAY = 6'd9;
-  localparam [3:0]  GATE_LENGTH = CHANNELS == 32 ? 4'd4 : 4'd5;
-  localparam [5:0]  READ_CLK_CTRL = CHANNELS == 32 ? {3'd3, 3'd3} : 6'd0;
+  localparam [3:0]  GATE_LENGTH = 4'd4;
   localparam [23:0] WRITE_LEVEL_STEPS = {8'd28, 8'd0, 8'd28};
   localparam [1:0]  VALID_SHIFT = 2'd1;
 
@@ -183,6 +181,20 @@ module memory_ring #(
 
   reg         engine_active = 1'b0;
   reg         check_mode = 1'b0;
+  reg         searching = 1'b0;
+  reg         search_start = 1'b0;
+  reg         search_write_done = 1'b0;
+  reg         search_read_done = 1'b0;
+  reg         search_read_right = 1'b0;
+  reg         search_stray = 1'b0;
+  wire        search_write_request;
+  wire        search_read_request;
+  wire        search_training_reset_n;
+  wire        search_clear;
+  wire        search_done;
+  wire [5:0]  window_position;
+  wire [5:0]  window_first;
+  wire [4:0]  window_count;
   reg         ready = 1'b0;
   reg         check_failed = 1'b0;
   reg         ring_run = 1'b0;
@@ -232,6 +244,7 @@ module memory_ring #(
   reg  [2:0]  reread_sync = 3'b000;
   reg         reread_ack = 1'b0;
   reg         reread_mode = 1'b0;
+  reg  [31:0] reread_target = 32'd0;
   reg         decide_reread = 1'b0;
   reg  [6:0]  reread_verdict = 7'd0;
   reg  [7:0]  reread_count = 8'd0;
@@ -242,9 +255,9 @@ module memory_ring #(
   reg  [15:0] ev_addr = 16'd0;
   reg         ev_odt = 1'b0;
   reg         ev_write = 1'b0;
-  reg         ev_column = 1'b0;
-  reg         ev_writing = 1'b0;
-  reg  [7:0]  ev_line = 8'd0;
+  reg         ev_data_line = 1'b0;
+  reg         ev_trailer_line = 1'b0;
+  reg         ev_check_line = 1'b0;
 
   reg  [127:0] head_line = 128'd0;
   reg  [63:0]  generator_low = 64'd1;
@@ -266,6 +279,10 @@ module memory_ring #(
   reg          read_timed_out = 1'b0;
   reg          rx_valid = 1'b0;
   reg  [7:0]   rx_index = 8'd0;
+  reg          rx_first_line = 1'b1;
+  reg          rx_second_line = 1'b0;
+  reg          rx_trailer_line = 1'b0;
+  reg          rx_check_line = 1'b0;
   reg  [127:0] rx_line = 128'd0;
   reg  [127:0] read_parts = 128'd0;
   reg          read_part_valid = 1'b0;
@@ -310,6 +327,7 @@ module memory_ring #(
   wire [7:0]  precharge_period = writing ? WRITE_PRECHARGE_PERIOD : READ_PRECHARGE_PERIOD;
   wire        column_period = period >= FIRST_COLUMN_PERIOD && period < FIRST_COLUMN_PERIOD + COLUMN_PERIODS;
   wire [6:0]  column = period[6:0] - FIRST_COLUMN_PERIOD[6:0];
+  wire [7:0]  batch_line = {half, column};
   wire        issue_activate = in_batch && period == 8'd0;
   wire        issue_column = in_batch && column_period;
   wire        issue_precharge = in_batch && period == precharge_period;
@@ -325,19 +343,20 @@ module memory_ring #(
   wire        rewind_outstanding = rewind_sync[2] != rewind_ack;
   wire        turnaround_done = turnaround_wait == 8'd0;
   wire        blocks_unfetched = fetched[17:0] != written[17:0];
-  wire        want_write = (check_mode ? !written[17] && check_lag_allowed :
+  wire        want_write = (searching ? search_write_request && !search_write_done :
+                            check_mode ? !written[17] && check_lag_allowed :
                             ring_run && queue_level >= BLOCK_DATA_LINES && store_allowed) &&
                            !reader_busy && (last_batch_write || turnaround_done);
-  wire        want_read = (check_mode ? blocks_unfetched && !reader_busy :
+  wire        want_read = (check_mode ? blocks_unfetched && !reader_busy && !searching :
                            ring_run && blocks_unfetched && !reader_busy && fifo_free && !rewind_outstanding &&
                            !memory_fault) && (!last_batch_write || turnaround_done);
   wire [31:0] number_to_write = check_mode ? CHECK_NUMBER_MARK | written : written;
   wire [31:0] number_to_read = check_mode ? CHECK_NUMBER_MARK | fetched : fetched;
-  wire        data_line_take = take && ev_column && ev_writing && ev_line < DATA_LINES;
+  wire        data_line_take = take && ev_data_line;
   wire [127:0] source_line = check_mode ? {generator_high, generator_low} : head_line;
   wire [127:0] trailer_line = {32'd0, BLOCK_MAGIC, ~write_number, write_number};
   wire [127:0] check_line = {write_crc, 32'd0, ~write_number, write_number};
-  wire [127:0] event_data = ev_line == TRAILER_LINE ? trailer_line : ev_line == CHECK_LINE ? check_line : source_line;
+  wire [127:0] event_data = ev_trailer_line ? trailer_line : ev_check_line ? check_line : source_line;
   wire [127:0] write_part_terms;
   wire [31:0] write_state_term;
   wire [127:0] read_part_terms;
@@ -353,6 +372,24 @@ module memory_ring #(
   assign fifo_reset = !ring_run;
   assign state_flags = {ring_run, memory_fault, !ready && !check_failed, check_failed, ready};
   assign reread_result = {reread_count, 1'b0, reread_verdict};
+  assign read_window = {10'd0, window_position, 3'd0, window_count, 2'd0, window_first};
+
+  read_window_search u_search (
+      .clk(clk_core),
+      .start(search_start),
+      .memory_idle(phase == PHASE_IDLE && !reader_busy),
+      .write_done(search_write_done),
+      .read_done(search_read_done),
+      .read_right(search_read_right),
+      .write_request(search_write_request),
+      .read_request(search_read_request),
+      .training_reset_n(search_training_reset_n),
+      .clear(search_clear),
+      .done(search_done),
+      .position(window_position),
+      .first(window_first),
+      .count(window_count)
+  );
 
   genvar part;
   generate
@@ -470,7 +507,11 @@ module memory_ring #(
           start_state <= START_TRAIN_HIGH;
         end
       START_TRAIN_HIGH:
-        if (eye_done) start_state <= START_CHECK;
+        if (eye_done) start_state <= START_SEARCH;
+      START_SEARCH: begin
+        training_reset_n <= search_training_reset_n;
+        if (search_done) start_state <= START_CHECK;
+      end
       START_CHECK:
         if (ready) start_state <= START_READY;
         else if (check_failed) start_state <= START_FAILED;
@@ -488,9 +529,9 @@ module memory_ring #(
     ev_addr <= issue_activate ? {1'b0, batch_index[17:3]} : issue_column ? {3'b000, 1'b1, 2'b00, column, 3'b000} : 16'd0;
     ev_odt <= writing;
     ev_write <= issue_column && writing;
-    ev_column <= issue_column;
-    ev_writing <= writing;
-    ev_line <= {half, column};
+    ev_data_line <= issue_column && writing && batch_line < DATA_LINES;
+    ev_trailer_line <= batch_line == TRAILER_LINE;
+    ev_check_line <= batch_line == CHECK_LINE;
     batch_end_q <= in_batch && period == precharge_period + PRECHARGE_TO_END - 8'd1;
     refresh_end_q <= period == REFRESH_PERIODS - 8'd1;
     fresh <= !take;
@@ -511,7 +552,10 @@ module memory_ring #(
     decide_refresh <= refresh_debt != 4'd0;
     decide_write <= want_write;
     decide_read <= want_read;
-    decide_reread <= reread_sync[2] != reread_ack && !ring_run && !check_mode && (ready || check_failed) &&
+    reread_target <= searching ? write_number : reread_number;
+    decide_reread <= searching ? search_read_request && !search_read_done && !reader_busy &&
+                                 (!last_batch_write || turnaround_done) :
+                     reread_sync[2] != reread_ack && !ring_run && !check_mode && (ready || check_failed) &&
                      !reader_busy;
   end
 
@@ -521,16 +565,20 @@ module memory_ring #(
     report_sync <= {report_sync[1:0], report_ack};
     restart_sync <= {restart_sync[1:0], restart_toggle};
     reread_sync <= {reread_sync[1:0], reread_toggle};
-    align_clear <= !engine_active;
+    align_clear <= !engine_active || searching && search_clear;
+    search_start <= 1'b0;
+    search_write_done <= 1'b0;
+    search_read_done <= 1'b0;
     fifo_commit <= 1'b0;
     rx_valid <= 1'b0;
     read_part_valid <= rx_valid && rx_index < DATA_LINES;
     read_term <= read_parts[31:0] ^ read_parts[63:32] ^ read_parts[95:64] ^ read_parts[127:96];
     read_crc_step <= read_part_valid;
-    read_starts <= rx_valid && rx_index == 8'd0;
+    read_starts <= rx_valid && rx_first_line;
     verdict_step <= check_due;
     check_parts_ok <= &check_parts;
-    check_finished <= check_mode && !check_finished && written[17] && fetched[17] && phase == PHASE_IDLE && !reader_busy;
+    check_finished <= check_mode && !searching && !check_finished && written[17] && fetched[17] &&
+                      phase == PHASE_IDLE && !reader_busy;
     read_timed_out <= reader_busy && !check_due && !verdict_step && read_timer == READ_TIMEOUT_CYCLES - 12'd1;
     trailer_due <= 1'b0;
     check_due <= 1'b0;
@@ -542,10 +590,18 @@ module memory_ring #(
     if (start_state == START_TRAIN_HIGH && eye_done) begin
       engine_active <= 1'b1;
       check_mode <= 1'b1;
+      searching <= 1'b1;
+      search_start <= 1'b1;
       written <= 32'd0;
       fetched <= 32'd0;
     end
-    if (check_mode) check_cycles <= check_cycles + 32'd1;
+    if (searching && search_done) begin
+      searching <= 1'b0;
+      written <= 32'd0;
+      fetched <= 32'd0;
+      stray_words <= 16'd0;
+    end
+    if (check_mode && !searching) check_cycles <= check_cycles + 32'd1;
 
     if (take && !turnaround_done) turnaround_wait <= turnaround_wait - 8'd1;
     if (take) block_end_take <= in_batch && batch_end_q && half;
@@ -559,6 +615,7 @@ module memory_ring #(
           phase <= PHASE_IDLE;
           last_batch_write <= writing;
           turnaround_wait <= TURNAROUND_PERIODS;
+          search_write_done <= searching && writing;
           if (writing) written <= written + 32'd1;
           else fetched <= fetched + 32'd1;
         end
@@ -578,8 +635,6 @@ module memory_ring #(
           phase <= PHASE_WRITE;
           batch_slot <= written[16:0];
           write_number <= number_to_write;
-          generator_low <= {number_to_write, 32'h5A5B_C3C5};
-          generator_high <= {~number_to_write, 32'hA5A4_3C3A};
           write_crc <= CRC_START;
         end else if (decide_read && !rewind_outstanding) begin
           phase <= PHASE_READ;
@@ -595,12 +650,12 @@ module memory_ring #(
           transfer_broken <= 1'b0;
         end else if (decide_reread) begin
           phase <= PHASE_READ;
-          batch_slot <= reread_number[16:0];
+          batch_slot <= reread_target[16:0];
           reader_busy <= 1'b1;
           reread_mode <= 1'b1;
-          reread_ack <= reread_sync[2];
-          read_number <= reread_number;
-          read_slot <= reread_number[16:0];
+          if (!searching) reread_ack <= reread_sync[2];
+          read_number <= reread_target;
+          read_slot <= reread_target[16:0];
           read_fifo_slot <= committed[1:0];
           read_word <= 9'd0;
           read_words_done <= 1'b0;
@@ -613,7 +668,10 @@ module memory_ring #(
       end
     end
 
-    if (data_line_take && check_mode) begin
+    if (phase == PHASE_IDLE) begin
+      generator_low <= {number_to_write, 32'h5A5B_C3C5};
+      generator_high <= {~number_to_write, 32'hA5A4_3C3A};
+    end else if (data_line_take && check_mode) begin
       generator_low <= xorshift(generator_low);
       generator_high <= xorshift(generator_high);
     end
@@ -627,11 +685,17 @@ module memory_ring #(
         rx_line <= {word, read_low};
         rx_valid <= 1'b1;
         rx_index <= read_word[8:1];
+        rx_first_line <= read_word[8:1] == 8'd0;
+        rx_second_line <= read_word[8:1] == 8'd1;
+        rx_trailer_line <= read_word[8:1] == TRAILER_LINE;
+        rx_check_line <= read_word[8:1] == CHECK_LINE;
       end
       read_word <= read_word + 9'd1;
       if (read_word == 9'd511) read_words_done <= 1'b1;
     end
     if (stray_word || align_overflow != 2'b00) transfer_broken <= 1'b1;
+    if (search_clear) search_stray <= 1'b0;
+    else if (stray_word) search_stray <= 1'b1;
     if (stray_word && stray_words != 16'hFFFF) stray_words <= stray_words + 16'd1;
     phy_watched_sync0 <= {phy_status[5], phy_status[2:0]};
     phy_watched_sync1 <= phy_watched_sync0;
@@ -645,13 +709,13 @@ module memory_ring #(
     if (rx_valid) begin
       read_parts <= read_part_terms;
       if (!seen_frozen || reread_mode) begin
-        if (rx_index == 8'd0) seen_lines[127:0] <= rx_line;
-        if (rx_index == 8'd1) seen_lines[255:128] <= rx_line;
-        if (rx_index == TRAILER_LINE) seen_lines[383:256] <= rx_line;
-        if (rx_index == CHECK_LINE) seen_lines[511:384] <= rx_line;
+        if (rx_first_line) seen_lines[127:0] <= rx_line;
+        if (rx_second_line) seen_lines[255:128] <= rx_line;
+        if (rx_trailer_line) seen_lines[383:256] <= rx_line;
+        if (rx_check_line) seen_lines[511:384] <= rx_line;
       end
-      trailer_due <= rx_index == TRAILER_LINE;
-      check_due <= rx_index == CHECK_LINE;
+      trailer_due <= rx_trailer_line;
+      check_due <= rx_check_line;
       trailer_parts <= {rx_line[127:96] == 32'd0, rx_line[95:64] == BLOCK_MAGIC, rx_line[63:32] == ~read_number,
                         rx_line[31:0] == read_number};
       check_parts <= {rx_line[127:96] == read_crc, rx_line[95:64] == 32'd0, rx_line[63:32] == ~read_number,
@@ -665,8 +729,12 @@ module memory_ring #(
       reader_busy <= 1'b0;
       if (reread_mode) begin
         reread_mode <= 1'b0;
-        reread_verdict <= {!verdict_due, transfer_broken, trailer_ok, check_parts};
-        reread_count <= reread_count + 8'd1;
+        search_read_done <= searching;
+        search_read_right <= verdict_due && verdict_ok && !search_stray;
+        if (!searching) begin
+          reread_verdict <= {!verdict_due, transfer_broken, trailer_ok, check_parts};
+          reread_count <= reread_count + 8'd1;
+        end
       end else if (verdict_due && verdict_ok) begin
         if (!check_mode) begin
           fifo_commit <= 1'b1;
@@ -684,7 +752,8 @@ module memory_ring #(
       end
     end
     if (!check_mode && ring_run && !reader_busy && (stray_word || align_overflow != 2'b00)) memory_fault <= 1'b1;
-    if (check_mode && !reader_busy && stray_word && check_failures != 16'hFFFF) check_failures <= check_failures + 16'd1;
+    if (check_mode && !searching && !reader_busy && stray_word && check_failures != 16'hFFFF)
+      check_failures <= check_failures + 16'd1;
 
     if (check_finished) begin
       check_mode <= 1'b0;
@@ -733,6 +802,7 @@ module memory_ring #(
       restarts <= restarts + 8'd1;
       engine_active <= 1'b0;
       check_mode <= 1'b0;
+      searching <= 1'b0;
       ready <= 1'b0;
       check_failed <= 1'b0;
       check_failures <= 16'd0;
@@ -793,7 +863,7 @@ module memory_ring #(
       .write_delay(WRITE_DELAY),
       .dq_skew(DQ_SKEW),
       .dqs_skew(DQS_SKEW),
-      .gate_delay(GATE_DELAY),
+      .gate_delay({2'd0, window_position[5:2]}),
       .gate_length(GATE_LENGTH),
       .gate_force(1'b0),
       .event_take(issue_take),
@@ -834,7 +904,7 @@ module memory_ring #(
       .overflow(align_overflow)
   );
 
-  ddr3_phy #(.WL_STEP_START(WRITE_LEVEL_STEPS), .READ_CLK_CTRL_START(READ_CLK_CTRL)) u_phy (
+  ddr3_phy #(.WL_STEP_START(WRITE_LEVEL_STEPS)) u_phy (
       .clk_ref(clk_ref),
       .ref_locked(ref_locked),
       .restart_toggle(phy_restart),
@@ -857,7 +927,7 @@ module memory_ring #(
       .dqs_out(dqs_out),
       .dqs_oe(dqs_oe),
       .gate(gate),
-      .read_clk_ctrl(READ_CLK_CTRL),
+      .read_clk_ctrl({2{1'b0, window_position[1:0]}}),
       .wl_step(WRITE_LEVEL_STEPS),
       .r_load_n(load_n),
       .r_move(r_move),

@@ -15,7 +15,8 @@ module fast_inputs #(
     output reg           ready = 1'b0
 );
 
-  localparam [CHANNELS-1:0] BANK_R1_CHANNELS = CHANNELS == 32 ? 32'h00FF_017F : 32'h0000_0305;
+  localparam [31:0] BANK_R1_OF_MODEL = CHANNELS == 32 ? 32'h00FF_017F : 32'h0000_0305;
+  localparam [CHANNELS-1:0] BANK_R1_CHANNELS = BANK_R1_OF_MODEL[CHANNELS-1:0];
   localparam integer BANK_R2_DELAY_SAMPLES = 2;
   localparam [7:0]  STEP_RELEASE_RESET = 8'h40;
   localparam [7:0]  STEP_OPEN_GATE = 8'h80;

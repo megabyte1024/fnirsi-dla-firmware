@@ -18,6 +18,7 @@ extern const uint8_t usb3_config_descriptor[USB3_CONFIG_DESCRIPTOR_BYTES];
 extern const uint8_t usb3_bos_descriptor[USB3_BOS_DESCRIPTOR_BYTES];
 extern const uint8_t* const usb3_string_descriptors[USB3_STRING_DESCRIPTORS];
 
+void usb3_set_model(uint8_t model);
 void usb3_set_chip_id(const uint8_t chip_id[USB3_CHIP_ID_BYTES]);
 
 #endif

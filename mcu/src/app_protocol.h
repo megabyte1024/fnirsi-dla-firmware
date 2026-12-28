@@ -12,7 +12,7 @@ struct FpgaRunner;
 struct DataBlocks;
 
 #define APP_VERSION_MAJOR 0u
-#define APP_VERSION_MINOR 90u
+#define APP_VERSION_MINOR 91u
 #define APP_REPLY_BYTES 64u
 #define APP_VENDOR_REPLY_BYTES 24u
 #define APP_OWN_MARK "megabyte"
@@ -73,7 +73,7 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
 void app_forget_threshold(struct AppState* state);
 int app_take_usb_drop(struct AppState* state, struct AppUsbDrop* drop);
 int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_enumerated);
-int app_usb3_should_retry(struct AppState* state, uint32_t uptime_ms, int usb3_link_up);
+int app_usb3_should_retry(struct AppState* state, uint32_t usb3_started_for_ms, int usb3_link_up);
 uint16_t app_resume_reply(const struct DataBlocks* blocks, uint8_t* reply);
 uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index,
                             uint16_t max_length, uint8_t* reply);

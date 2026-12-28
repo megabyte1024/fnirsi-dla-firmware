@@ -1,23 +1,23 @@
 # SPDX-License-Identifier: MIT
 """Install project bootloader and firmware on FNIRSI DLA-16 or DLA-32 logic analyzer.
 
-usage: python dla16_flash.py status
-       python dla16_flash.py mcu FILE
-       python dla16_flash.py bootloader BOOTLOADER.bin FIRMWARE.bin
-       python dla16_flash.py full FILE [--force] [--rewrite] [--dla32]
-       python dla16_flash.py fpga FILE [--force] [--rewrite] [--dla32]
+usage: python dla_flash.py status
+       python dla_flash.py mcu FILE
+       python dla_flash.py bootloader BOOTLOADER.bin FIRMWARE.bin
+       python dla_flash.py full FILE [--force] [--rewrite] [--dla32]
+       python dla_flash.py fpga FILE [--force] [--rewrite] [--dla32]
 
 status       show what runs on analyzer: firmware version and whose firmware it is, or which bootloader
 mcu          install MCU firmware from FILE over USB through project bootloader (case stays closed). FILE:
              project firmware, or FNIRSI's firmware file (for example DLA32_V1.1_26052116.bin) to put
              FNIRSI's MCU firmware back; its FPGA part is not sent, FPGA image on analyzer stays as it is.
              FNIRSI's bootloader installs MCU firmware only together with FPGA image: there, use 'full'.
-             Bootloader installer (build/dla16_installer.bin): writes project bootloader with case closed;
+             Bootloader installer (build/dla_installer.bin): writes project bootloader with case closed;
              script then says to install MCU firmware and ends without error.
 bootloader   once, with case open: write project bootloader through WCH's chip bootloader (SW4 bridged
              while USB cable is plugged in), then install firmware. Replaces FNIRSI's bootloader for good.
 full         install MCU part, then FPGA part, of firmware file. FILE: FNIRSI's firmware file or one
-             made by dla16_pack.py. Project bootloader: parts one
+             made by dla_pack.py. Project bootloader: parts one
              after another, FPGA part verified. FNIRSI's bootloader: both parts in one transfer, firmware started
              first each time; FPGA image cannot be read back there, so it is not verified. At end unplug
              analyzer and plug it in once: FPGA image loads only at power-up.
@@ -26,8 +26,8 @@ fpga         same for FPGA part only, through project bootloader. FILE: firmware
 --force      write FPGA image that is not known, or onto flash chip with other id. FPGA image of
              other model is always refused.
 --rewrite    write FPGA image even if analyzer holds it already (FNIRSI's bootloader always writes it).
---dla32      analyzer is a DLA-32. Firmware says which model it is, a bootloader does not: script then
-             assumes a DLA-16 and refuses FPGA image for DLA-32. Needed to repeat an interrupted write on a DLA-32.
+--dla32      analyzer is DLA-32. Firmware says which model it is, bootloaders do not: script then
+             assumes DLA-16 and refuses FPGA image for DLA-32. Needed to repeat interrupted write on DLA-32.
 
 mcu, full and fpga: when USB drops during transfer, script waits up to 60 s for analyzer to return,
 then starts same image again from its start, at most 3 attempts per image. FNIRSI's bootloader: any
@@ -65,7 +65,7 @@ RAW_IMAGE_WIRE_NAME = "MCU_V1.1.bin"
 RAW_FPGA_WIRE_NAME = "FPGA_V2.0.bin"
 OWN_MARK = b"megabyte"
 INSTALLER_MARK = b"DLA16-BOOTLOADER-INSTALLER"
-BOOTLOADER_INSTALLED = "Bootloader installed. Now install MCU firmware: python tools/dla16_flash.py mcu FILE"
+BOOTLOADER_INSTALLED = "Bootloader installed. Now install MCU firmware: python tools/dla_flash.py mcu FILE"
 OWN_MARK_AT = 9
 BUSY_AT = OWN_MARK_AT + len(OWN_MARK)
 READY_WAIT_S = 10
@@ -122,7 +122,8 @@ def backend():
     return libusb_package.get_libusb1_backend()
 
 
-ANALYZER_STRINGS = (("WCH", None), ("FNIRSI", "DLA-16 Plus (open firmware)"), ("", ""))
+ANALYZER_STRINGS = (("WCH", None), ("FNIRSI", "DLA-16 Plus (open firmware)"),
+                    ("FNIRSI", "DLA-32 Plus (open firmware)"), ("", ""))
 
 
 def is_analyzer(strings):
@@ -142,7 +143,7 @@ def usb_strings(device):
 def choose_analyzer(found):
     analyzers = [device for device, strings in found if strings is not None and is_analyzer(strings)]
     if len(analyzers) > 1:
-        raise FlashError(f"several DLA-16 analyzers connected ({len(analyzers)}): unplug all but one, then try again.")
+        raise FlashError(f"several analyzers connected ({len(analyzers)}): unplug all but one, then try again.")
     if analyzers:
         return analyzers[0]
     unreadable = [device for device, strings in found if strings is None]
@@ -200,7 +201,7 @@ class Dla:
                     if time.monotonic() >= deadline:
                         raise
             elif time.monotonic() >= deadline:
-                raise FlashError(f"no DLA-16 found on USB ({DLA_VID:04x}:{DLA_PID:04x}). Is it plugged in?")
+                raise FlashError(f"no DLA-16 or DLA-32 found on USB ({DLA_VID:04x}:{DLA_PID:04x}). Is it plugged in?")
             time.sleep(0.2)
         self.device = device
 
@@ -489,10 +490,10 @@ _pack = None
 def pack_module():
     global _pack
     if _pack is None:
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dla16_pack.py")
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dla_pack.py")
         if not os.path.isfile(path):
-            raise FlashError("dla16_pack.py must be in same folder as this script")
-        spec = importlib.util.spec_from_file_location("dla16_pack", path)
+            raise FlashError("dla_pack.py must be in same folder as this script")
+        spec = importlib.util.spec_from_file_location("dla_pack", path)
         _pack = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(_pack)
     return _pack
@@ -610,7 +611,7 @@ def analyzer_channels(dla, reply, fpga, dla32, repeat):
         return 32
     unread = f"{'firmware' if application_running(reply) else 'bootloader'} does not say which model this analyzer is"
     if fpga[2] == 32:
-        raise FlashError(f"FPGA image is for DLA-32, and {unread}; nothing written. If it is a DLA-32, run: {repeat}")
+        raise FlashError(f"FPGA image is for DLA-32, and {unread}; nothing written. For DLA-32 run: {repeat}")
     print(f"Note: {unread}; DLA-16 assumed.")
     return 16
 
@@ -861,7 +862,7 @@ def leave_foreign_bootloader(dla, error):
 
 
 FNIRSI_NEEDS_FPGA_IMAGE = ("analyzer runs FNIRSI's bootloader, which keeps new firmware only together with complete "
-                           "FPGA image: put firmware into FNIRSI's firmware file with dla16_pack.py and install that "
+                           "FPGA image: put firmware into FNIRSI's firmware file with dla_pack.py and install that "
                            "file with 'full'; nothing written")
 FNIRSI_NEEDS_FIRMWARE = ("analyzer runs FNIRSI's bootloader, which takes FPGA image only together with firmware: "
                          "install firmware file that holds both parts with 'full'; nothing written")
@@ -1174,7 +1175,7 @@ class ChipBootloader:
     def start_session(self):
         ids = self.exchange(isp_request(ISP_IDENTIFY, bytes([0, 0]) + ISP_IDENTIFY_TEXT))
         if (ids[0], ids[1]) != (CH569_ID, CH569_TYPE):
-            raise FlashError(f"chip 0x{ids[1]:02x}{ids[0]:02x} is no CH569: this is not DLA-16's MCU")
+            raise FlashError(f"chip 0x{ids[1]:02x}{ids[0]:02x} is no CH569: this is not analyzer's MCU")
         uid = self.exchange(isp_request(ISP_READ_CONFIG, struct.pack("<H", ISP_CONFIG_UID)))[2:10]
         self.exchange(isp_request(ISP_READ_CONFIG, struct.pack("<H", ISP_CONFIG_BOOTLOADER_VERSION)))
         answer = self.exchange(isp_request(ISP_KEY, bytes(30)))

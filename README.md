@@ -1,4 +1,4 @@
-# Open source firmware and bootloader for FNIRSI DLA-16 Plus
+# Open source firmware and bootloader for FNIRSI DLA-16 Plus and DLA-32 Plus
 
 ## Features
 
@@ -7,7 +7,8 @@ Firmware:
 - Captures at up to 1 GS/s on 1 or 2 inputs, 500 MS/s on 4, 250 MS/s on 8 and 125 MS/s on 16, for as long as the
   computer's memory holds the samples.
 - On DLA-32 Plus, with an FPGA firmware of its own: 32 inputs at up to 50 MS/s, and 1 to 16 inputs, any of the 32, at
-  the rates above. Tested on one DLA-32 Plus.
+  the rates above. **Not tested yet on a DLA-32 Plus:** the FPGA firmware has changed since the last test on one (see
+  "Before you start").
 - Glitch filter, off by default.
 - Ready for captures sooner after power-up than with FNIRSI firmware.
 - More stable work: long, fast captures complete more often than with FNIRSI firmware.
@@ -43,32 +44,38 @@ program has never been tried with this firmware. bitoscope does not know the FPG
 ## Compatibility
 
 FNIRSI firmware file holds MCU firmware and FPGA firmware. Project firmware has both too: MCU firmware
-(`build/dla16_firmware.bin`, the same for DLA-16 Plus and DLA-32 Plus) and FPGA firmware (`build-fpga/dla16_fpga.bin`,
+(`build/dla_firmware.bin`, the same for DLA-16 Plus and DLA-32 Plus) and FPGA firmware (`build-fpga/dla16_fpga.bin`,
 or `build-fpga-32/dla32_fpga.bin` for DLA-32 Plus, see `fpga/README.md`). Install MCU firmware
 and FPGA firmware together, both from the same project release or both from FNIRSI. Project MCU firmware captures only
 with matching project FPGA firmware for the model it runs on (otherwise bitoscope says so and does not start, and MCU
 firmware refuses the capture with fault 13), and FNIRSI MCU firmware does not work with project FPGA firmware.
 
-Files that script `dla16_flash.py` writes through each bootloader:
+Files that script `dla_flash.py` writes through each bootloader:
 
 | File | FNIRSI bootloader | Project bootloader |
 |---|---|---|
-| FNIRSI firmware file (`DLA32_V1.1_26052116.bin`) | works | works |
+| FNIRSI firmware file (`DLA32_V1.1_26052116.bin`, for DLA-32 Plus `DLA32_V1.1_26052132.bin`) | works | works |
 | Combined firmware file: project MCU firmware and project FPGA firmware (from a release) | **never tested**; if it fails, repair needs case open (see "Optional: project bootloader with case open") | works |
-| Project MCU firmware alone (`build/dla16_firmware.bin`) | refused: FNIRSI bootloader installs MCU firmware only when FPGA firmware comes with it | works |
-| FNIRSI MCU firmware alone (separate file, taken out of FNIRSI firmware file with script `dla16_pack.py`) | refused | works |
+| Project MCU firmware alone (`build/dla_firmware.bin`) | refused: FNIRSI bootloader installs MCU firmware only when FPGA firmware comes with it | works |
+| FNIRSI MCU firmware alone (separate file, taken out of FNIRSI firmware file with script `dla_pack.py`) | refused | works |
 | FPGA firmware alone | refused | works |
 | FNIRSI firmware file or project FPGA firmware of the other model | refused | refused by `full` and `fpga`; `mcu` takes only MCU firmware, which is the same for both models |
 | File with unknown FPGA firmware (for example newer FNIRSI version) | refused unless `--force` | refused unless `--force` |
 | Unknown MCU firmware alone (for example firmware from another project) | refused | works |
 
-"Works" means tested on an analyzer. FNIRSI bootloader column is based on earlier tests: no analyzer with FNIRSI
+"Works" means tested on a DLA-16 Plus. FNIRSI bootloader column is based on earlier tests: no analyzer with FNIRSI
 bootloader is available for tests now.
 
 ## Before you start
 
-- Download FNIRSI firmware file for the DLA-16 Plus (for example `DLA32_V1.1_26052116.bin`) from FNIRSI download page.
-  It is needed to restore FNIRSI firmware and to install project firmware through FNIRSI bootloader. FNIRSI names the
+- **DLA-32 Plus:** firmware 0.91 has **not been tested** on a DLA-32 Plus. An earlier version (commit c26c9c1) worked on
+  one; since then the FPGA firmware was made smaller and faster and finds the read timing of the DDR3 memory itself at
+  every start. All of this is tested on a DLA-16 Plus only.
+- **DLA-32 Plus:** script `dla_flash.py` and project bootloader have **never been tried** on a DLA-32 Plus. The one
+  DLA-32 Plus the earlier version was tested on got it through another bootloader. If you try them, be ready to install
+  project bootloader with case open (see "Optional: project bootloader with case open").
+- Download FNIRSI firmware file for your model (for example `DLA32_V1.1_26052116.bin` for the DLA-16 Plus) from FNIRSI
+  download page. It is needed to restore FNIRSI firmware and to install project firmware through FNIRSI bootloader. FNIRSI names the
   files of both models `DLA32_...`: the one for the DLA-16 Plus ends with `16`, the one for the DLA-32 Plus with `32`.
 - **Installing project bootloader is optional.** It replaces FNIRSI bootloader for good. FNIRSI bootloader cannot be
   read out of the chip first, so there is no way back to it. FNIRSI firmware can always be installed again (see "Back
@@ -91,11 +98,23 @@ Common to every platform:
   there install a newer one, for example with `sudo snap install cmake --classic`
 - xPack GNU RISC-V Embedded GCC (built and tested with 15.2.0), its `bin` folder on `PATH`
 - Git, to clone the repository
-- Python 3.10 or newer, to install the firmware on the analyzer (packages: see "Install")
+- Python 3.10 or newer, to build FPGA firmware and to install the firmware on the analyzer (packages: see "Install")
+
+Only for FPGA firmware: Windows and Pango Design Suite (see "FPGA firmware").
 
 ## How to compile
 
-### MCU firmware
+An analyzer needs two files: MCU firmware, which is the same for both models, and FPGA firmware for its model.
+
+| Model | MCU firmware | FPGA firmware | Command for FPGA firmware |
+|---|---|---|---|
+| DLA-16 Plus | `build/dla_firmware.bin` | `build-fpga/dla16_fpga.bin` | `python fpga/build.py --model 16` |
+| DLA-32 Plus | `build/dla_firmware.bin` | `build-fpga-32/dla32_fpga.bin` | `python fpga/build.py --model 32` |
+
+MCU firmware reads the model from the analyzer when it starts, so it has no build option for it. The two builds do not
+depend on each other; build both from the same version of the sources.
+
+### MCU firmware, for DLA-16 Plus and DLA-32 Plus
 
 The compiler is the [xPack GNU RISC-V Embedded GCC](https://xpack-dev-tools.github.io/riscv-none-elf-gcc-xpack/).
 Unpack it in any folder and add its `bin` folder to your `PATH`. Instead of `PATH`, the folder can also be named
@@ -132,28 +151,45 @@ cmake --build build
 
 The build makes the three files to install:
 
-- `build/dla16_boot.bin`: project bootloader;
-- `build/dla16_firmware.bin`: project firmware (MCU firmware);
-- `build/dla16_installer.bin`: the bootloader installer (see "Install project bootloader without opening the case").
+- `build/dla_boot.bin`: project bootloader;
+- `build/dla_firmware.bin`: project firmware (MCU firmware), for both models;
+- `build/dla_installer.bin`: the bootloader installer (see "Install project bootloader without opening the case").
 
 ### FPGA firmware
 
-FPGA firmware is built apart from MCU firmware, on Windows only, with Pango Design Suite (PDS) 2022.2-SP3 and its
-licence from Pango. From the repository folder:
+You do not have to build it: [releases](https://github.com/megabyte1024/fnirsi-dla-firmware/releases) hold a ready file with
+MCU firmware and FPGA firmware for each model, `dla16_...` for DLA-16 Plus and, since release 0.91, `dla32_...` for DLA-32
+Plus (not tested on one, see "Before you start").
+
+To build it you need another tool than for MCU firmware: Pango Design Suite, called PDS below. It is the program that the
+maker of the analyzer's FPGA chip, [Pango Microsystems](https://www.pangomicro.com/), offers for building FPGA firmware for
+its chips. It needs a licence file from Pango Microsystems. Version 2022.2-SP3 for Windows is the one this project builds
+and tests with.
+
+From the repository folder, for DLA-16 Plus:
 
 ```
-python fpga/build.py
+python fpga/build.py --model 16
 ```
 
-The script looks for PDS in `C:\pango\PDS_2022.2-SP3\bin`; give another folder with `--pds-bin <folder>` or the
+For DLA-32 Plus:
+
+```
+python fpga/build.py --model 32
+```
+
+Run one after the other. Each takes about 10 to 20 minutes on a computer with 4 CPU cores. The script looks for the
+programs of PDS in `C:\pango\PDS_2022.2-SP3\bin`; give another folder with `--pds-bin <folder>` or the
 environment variable `PDS_BIN`. It runs at most one PDS process per physical CPU core (`--jobs N` for fewer). If the
-design does not meet timing, the script says so and writes no image.
+result would not run fast enough on the chip, the script says so and writes no file. Without `--model` it builds for DLA-16 Plus.
 
 #### Result
 
-The build makes the file to install:
+Each build makes one file to install (see "Project firmware"):
 
-- `build-fpga/dla16_fpga.bin`: FPGA firmware (see "Project firmware").
+- `build-fpga/dla16_fpga.bin`: FPGA firmware for DLA-16 Plus;
+- `build-fpga-32/dla32_fpga.bin`: FPGA firmware for DLA-32 Plus. MCU firmware and `dla_flash.py` refuse the file of the
+  other model.
 
 ## Install
 
@@ -165,20 +201,20 @@ The build makes the file to install:
   pip install pyusb libusb-package
   ```
 
-- scripts `tools/dla16_flash.py` and `tools/dla16_pack.py` from this repository (on Linux, if `pip`
+- scripts `tools/dla_flash.py` and `tools/dla_pack.py` from this repository (on Linux, if `pip`
   refuses to install into the system Python, use a virtual environment: `python3 -m venv venv`, then
   `venv/bin/pip install pyusb libusb-package` and run the scripts with `venv/bin/python`);
 - to install project bootloader with case open: a small screwdriver and tweezers (or a short wire).
 
-`python tools/dla16_flash.py status` shows what runs on the analyzer at any time.
+`python tools/dla_flash.py status` shows what runs on the analyzer at any time.
 
 ### Windows drivers
 
-Script `dla16_flash.py` needs the WinUSB driver, once for each of these devices:
+Script `dla_flash.py` needs the WinUSB driver, once for each of these devices:
 
 | When | Name in Device Manager | USB ID |
 |---|---|---|
-| project firmware running | DLA-16 Plus (open firmware) | 1A86 5537 |
+| project firmware running | DLA-16 Plus (open firmware) or DLA-32 Plus (open firmware) | 1A86 5537 |
 | FNIRSI firmware running | WCH USB3.0 DEVICE | 1A86 5537 |
 | bootloader running | WCH USB2.0 DEVICE | 1A86 5537 |
 | WCH's chip bootloader (SW4 bridged, bootloader install only) | USB CH372/CH375 | 4348 55E0 |
@@ -189,7 +225,7 @@ the USB ID), select WinUSB and press Install Driver (or Replace Driver).
 If Device Manager shows the analyzer as "USB CH372/CH375", that is WCH's driver (installed with FNIRSI PC software).
 Replace it with WinUSB the same way, or, once WinUSB was installed, in Device Manager: Update driver > Browse my
 computer > Let me pick from a list > "WCH USB3.0 DEVICE". Windows can switch the analyzer back to WCH's driver when
-firmware changes between FNIRSI firmware and project firmware; script `dla16_flash.py` then says so.
+firmware changes between FNIRSI firmware and project firmware; script `dla_flash.py` then says so.
 
 If WCH's chip bootloader disappears before Zadig has installed WinUSB, unplug, bridge SW4 and plug in again until the
 driver is installed. Then unplug and start "Optional: project bootloader with case open".
@@ -197,7 +233,7 @@ driver is installed. Then unplug and start "Optional: project bootloader with ca
 ### Linux permissions
 
 Allow your user to access the analyzer and the chip bootloader, for example with a file
-`/etc/udev/rules.d/60-dla16.rules`:
+`/etc/udev/rules.d/60-dla.rules`:
 
 ```
 SUBSYSTEM=="usb", ATTR{idVendor}=="1a86", ATTR{idProduct}=="5537", TAG+="uaccess"
@@ -211,8 +247,21 @@ then `sudo udevadm control --reload` and replug the analyzer.
 With project bootloader:
 
 ```
-python tools/dla16_flash.py mcu build/dla16_firmware.bin
-python tools/dla16_flash.py fpga build-fpga/dla16_fpga.bin
+python tools/dla_flash.py mcu build/dla_firmware.bin
+python tools/dla_flash.py fpga build-fpga/dla16_fpga.bin
+```
+
+On DLA-32 Plus the MCU firmware is the same, the FPGA firmware its own (read "Before you start" first):
+
+```
+python tools/dla_flash.py mcu build/dla_firmware.bin
+python tools/dla_flash.py fpga build-fpga-32/dla32_fpga.bin
+```
+
+A ready file from a release holds both parts and is installed in one step, for example:
+
+```
+python tools/dla_flash.py full dla16_0.91_fpga_16009.bin
 ```
 
 MCU firmware takes about 10 seconds, FPGA firmware a few minutes. At the end, unplug the analyzer and plug it in
@@ -227,7 +276,7 @@ through it.
 With project bootloader:
 
 ```
-python tools/dla16_flash.py full DLA32_V1.1_26052116.bin
+python tools/dla_flash.py full DLA32_V1.1_26052116.bin
 ```
 
 The script installs MCU firmware and FPGA firmware from FNIRSI firmware file (FNIRSI MCU firmware does not work with
@@ -237,7 +286,7 @@ bootloader stays, and project firmware can be installed again at any time.
 With FNIRSI bootloader:
 
 ```
-python tools/dla16_flash.py full DLA32_V1.1_26052116.bin
+python tools/dla_flash.py full DLA32_V1.1_26052116.bin
 ```
 
 At the end, unplug the analyzer and plug it in again.
@@ -245,10 +294,10 @@ At the end, unplug the analyzer and plug it in again.
 ### MCU firmware and FPGA firmware: `full`
 
 ```
-python tools/dla16_flash.py full DLA32_V1.1_26052116.bin
+python tools/dla_flash.py full DLA32_V1.1_26052116.bin
 ```
 
-`full` installs whole firmware file (FNIRSI firmware file, or combined firmware file made by script `dla16_pack.py`):
+`full` installs whole firmware file (FNIRSI firmware file, or combined firmware file made by script `dla_pack.py`):
 MCU firmware, then FPGA firmware.
 
 - With project bootloader, the script checks FPGA firmware after writing it, and the bootloader checks MCU firmware
@@ -270,7 +319,7 @@ MCU firmware, then FPGA firmware.
 ### FPGA firmware only: `fpga`
 
 ```
-python tools/dla16_flash.py fpga DLA32_V1.1_26052116.bin
+python tools/dla_flash.py fpga DLA32_V1.1_26052116.bin
 ```
 
 `fpga` writes FPGA firmware only; MCU firmware on the analyzer stays as it is. Its file is FNIRSI firmware file, combined
@@ -290,7 +339,7 @@ firmware file, or a file with FPGA firmware alone.
   cannot capture until you run the command again. If the script says that the analyzer does not answer, unplug it,
   plug it in again and run the command again.
 
-`python tools/dla16_pack.py info FILE` shows what a firmware file contains; `unpack FILE -d DIR` writes its parts as
+`python tools/dla_pack.py info FILE` shows what a firmware file contains; `unpack FILE -d DIR` writes its parts as
 files, for example FPGA firmware alone.
 
 ### Optional: project bootloader with case open
@@ -335,7 +384,7 @@ files, for example FPGA firmware alone.
 3. Start the script:
 
    ```
-   python tools/dla16_flash.py bootloader build/dla16_boot.bin build/dla16_firmware.bin
+   python tools/dla_flash.py bootloader build/dla_boot.bin build/dla_firmware.bin
    ```
 
 4. When the script asks: bridge the two SW4 pads (tweezers or a short wire) and, while they are bridged, plug the
@@ -353,7 +402,7 @@ its bootloader (on Windows it may first need WinUSB as "WCH USB2.0 DEVICE"); con
 ### Install project bootloader without opening the case
 
 On an analyzer that has project bootloader, the bootloader installer puts the bootloader of your build in place, for
-example a newer one. The build makes `build/dla16_installer.bin` next to the bootloader and the firmware. Do not unplug
+example a newer one. The build makes `build/dla_installer.bin` next to the bootloader and the firmware. Do not unplug
 the analyzer while the script runs.
 
 If the analyzer shows up as bootloader after the computer was switched on, a newer bootloader helps: it starts the
@@ -362,15 +411,15 @@ firmware by itself 10 seconds after the computer has found the analyzer.
 1. Install the installer like MCU firmware:
 
    ```
-   python tools/dla16_flash.py mcu build/dla16_installer.bin
+   python tools/dla_flash.py mcu build/dla_installer.bin
    ```
 
 2. The script waits until the analyzer answers from the new bootloader and ends with "Bootloader installed. Now
-   install MCU firmware: python tools/dla16_flash.py mcu FILE" and exit code 0.
+   install MCU firmware: python tools/dla_flash.py mcu FILE" and exit code 0.
 3. Install the firmware:
 
    ```
-   python tools/dla16_flash.py mcu build/dla16_firmware.bin
+   python tools/dla_flash.py mcu build/dla_firmware.bin
    ```
 
 If the status light alternates red and blue, the installer failed. The script then ends with an error and exit code 1
@@ -387,13 +436,13 @@ case open").
    only together with FPGA firmware):
 
    ```
-   python tools/dla16_pack.py pack --mcu build/dla16_installer.bin --vendor DLA32_V1.1_26052116.bin -o installer_combined.bin
+   python tools/dla_pack.py pack --mcu build/dla_installer.bin --vendor DLA32_V1.1_26052116.bin -o installer_combined.bin
    ```
 
 2. Install it:
 
    ```
-   python tools/dla16_flash.py full installer_combined.bin
+   python tools/dla_flash.py full installer_combined.bin
    ```
 
 3. If it works, the script ends with "Bootloader installed. Now install MCU firmware: ...". Unplug the analyzer and plug it
@@ -401,7 +450,7 @@ case open").
 4. Install project firmware (on Windows project bootloader may first need WinUSB as "WCH USB2.0 DEVICE"):
 
    ```
-   python tools/dla16_flash.py mcu build/dla16_firmware.bin
+   python tools/dla_flash.py mcu build/dla_firmware.bin
    ```
 
 If FNIRSI bootloader refuses the file or the installer does not start, FNIRSI bootloader stays in place: install FNIRSI
@@ -410,7 +459,7 @@ bootloader with the case open (see "Optional: project bootloader with case open"
 
 ### If something goes wrong
 
-- "no DLA-16 found on USB": check the cable, and that the analyzer is plugged into a USB 3 port.
+- "no DLA-16 or DLA-32 found on USB": check the cable, and that the analyzer is plugged into a USB 3 port.
 - "cannot open analyzer": on Windows the analyzer has no WinUSB driver (see "Windows drivers"); on Linux see
   "Linux permissions".
 - "Windows switched analyzer to WCH's driver": the update worked; switch the driver back to WinUSB before the next
@@ -423,7 +472,7 @@ bootloader with the case open (see "Optional: project bootloader with case open"
 
 - `mcu/`: MCU firmware, bootloader and bootloader installer (C for the CH569; built by the root `CMakeLists.txt`).
 - `fpga/`: FPGA design for the analyzer's Pango PGL22G (see `fpga/README.md`).
-- `tools/`: install scripts `dla16_flash.py` and `dla16_pack.py`.
+- `tools/`: install scripts `dla_flash.py` and `dla_pack.py`.
 - `cmake/`: toolchain file and build job limit.
 - `third_party/`: notice on third-party code (`third_party/README.md`) and its licence texts (`third_party/licenses/`).
 

@@ -13,29 +13,29 @@ function(add_firmware_image name linker_script)
                      VERBATIM)
 endfunction()
 
-add_firmware_image(dla16_boot ${CMAKE_CURRENT_SOURCE_DIR}/link/dla16_boot.ld
+add_firmware_image(dla_boot ${CMAKE_CURRENT_SOURCE_DIR}/link/dla_boot.ld
                    src/start.S src/boot.c src/boot_protocol.c src/usb2.c src/system.c src/flash.c src/settings.c
                    src/spi_flash.c src/delay.c)
-target_compile_options(dla16_boot PRIVATE -flto -msave-restore)
-target_link_options(dla16_boot PRIVATE -flto -msave-restore)
+target_compile_options(dla_boot PRIVATE -flto -msave-restore)
+target_link_options(dla_boot PRIVATE -flto -msave-restore)
 
-add_firmware_image(dla16_firmware ${CMAKE_CURRENT_SOURCE_DIR}/link/dla16_app.ld
+add_firmware_image(dla_firmware ${CMAKE_CURRENT_SOURCE_DIR}/link/dla_app.ld
                    src/start.S src/vectors.S src/interrupts.c src/app.c src/app_protocol.c src/usb3.c src/usb3_link.c src/usb3_requests.c src/usb3_slot.c src/usb3_descriptors.c src/system.c src/uart.c
                    src/flash.c src/settings.c src/fpga_link.c src/delay.c src/uptime.c src/fpga_steps.c src/blackbox.c src/data_path.c src/data_link.c src/stall_watch.c src/sample_offer.c src/model.c)
-target_link_libraries(dla16_firmware PRIVATE c)
-target_compile_options(dla16_firmware PRIVATE -O2)
+target_link_libraries(dla_firmware PRIVATE c)
+target_compile_options(dla_firmware PRIVATE -O2)
 
-set(installer_image_source ${CMAKE_BINARY_DIR}/dla16_installer_image.c)
+set(installer_image_source ${CMAKE_BINARY_DIR}/dla_installer_image.c)
 add_custom_command(OUTPUT ${installer_image_source}
-                   COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_BINARY_DIR}/dla16_boot.bin
+                   COMMAND ${CMAKE_COMMAND} -DINPUT=${CMAKE_BINARY_DIR}/dla_boot.bin
                            -DOUTPUT=${installer_image_source} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bootloader.cmake
-                   DEPENDS dla16_boot ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bootloader.cmake
+                   DEPENDS dla_boot ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_bootloader.cmake
                    VERBATIM)
-add_firmware_image(dla16_installer ${CMAKE_CURRENT_SOURCE_DIR}/link/dla16_app.ld
+add_firmware_image(dla_installer ${CMAKE_CURRENT_SOURCE_DIR}/link/dla_app.ld
                    src/start.S src/installer_main.c src/installer.c src/system.c src/flash.c src/settings.c
                    src/fpga_link.c src/delay.c src/blackbox.c ${installer_image_source})
-target_include_directories(dla16_installer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-add_custom_command(TARGET dla16_installer POST_BUILD
-                   COMMAND ${CMAKE_COMMAND} -DIMAGE=${CMAKE_BINARY_DIR}/dla16_installer.bin
+target_include_directories(dla_installer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+add_custom_command(TARGET dla_installer POST_BUILD
+                   COMMAND ${CMAKE_COMMAND} -DIMAGE=${CMAKE_BINARY_DIR}/dla_installer.bin
                            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/check_installer_mark.cmake
                    VERBATIM)

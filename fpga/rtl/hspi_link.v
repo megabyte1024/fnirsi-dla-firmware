@@ -78,6 +78,7 @@ module hspi_link (
   reg        register_received = 1'b0;
   reg [31:0] crc = CRC_START;
   reg [31:0] tx_crc = CRC_START;
+  reg [31:0] tx_word /* synthesis syn_preserve = 1 */ = 32'd0;
   reg [31:0] previous = 32'd0;
   reg [31:0] header = 32'd0;
   reg [31:0] payload = 32'd0;
@@ -103,7 +104,9 @@ module hspi_link (
   wire [31:0] block_header = {2'b00, block_sequence, stream_block_flag, stream_block_memory_flag, 24'd0};
   wire        may_send = stream_enable && !stream_fault && !block_unacknowledged && stream_block_ready;
 
-  wire [31:0] tx_crc_next = crc_next(tx_crc, bus_out);
+  wire [31:0] tx_crc_next = crc_next(tx_crc, tx_word);
+  wire [31:0] stream_bus_word = block_word == 10'd0 ? {ORDERED_MARK, 5'd0, block_real_words} :
+                                take_now ? stream_word : 32'd0;
 
   assign stream_take = take_now;
   assign link_idle = state == IDLE && !block_unacknowledged;
@@ -248,6 +251,7 @@ module hspi_link (
         if (settle == 3'd0) begin
           bus_drive <= 1'b1;
           bus_out <= reply_header;
+          tx_word <= reply_header;
           fpga_valid <= 1'b1;
           tx_crc <= CRC_START;
           state <= REPLY_HEADER;
@@ -257,6 +261,7 @@ module hspi_link (
 
       REPLY_HEADER: begin
         bus_out <= reply_word;
+        tx_word <= reply_word;
         tx_crc <= tx_crc_next;
         state <= REPLY_DATA;
       end
@@ -294,6 +299,7 @@ module hspi_link (
         if (settle == 3'd0) begin
           bus_drive <= 1'b1;
           bus_out <= block_header;
+          tx_word <= block_header;
           block_flagged <= stream_block_flag || stream_block_memory_flag;
           block_real_words <= stream_block_words;
           take_now <= 1'b0;
@@ -306,8 +312,8 @@ module hspi_link (
         end
 
       SEND_DATA: begin
-        bus_out <= block_word == 10'd0 ? {ORDERED_MARK, 5'd0, block_real_words} :
-                   take_now ? stream_word : 32'd0;
+        bus_out <= stream_bus_word;
+        tx_word <= stream_bus_word;
         tx_crc <= tx_crc_next;
         block_word <= block_word + 10'd1;
         take_now <= block_word != LAST_BLOCK_WORD && !block_flagged;

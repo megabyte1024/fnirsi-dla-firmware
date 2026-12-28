@@ -301,9 +301,9 @@ int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb
   return state->usb_was_enumerated || uptime_ms < APP_WATCHDOG_GRACE_MS;
 }
 
-int app_usb3_should_retry(struct AppState* state, uint32_t uptime_ms, int usb3_link_up) {
+int app_usb3_should_retry(struct AppState* state, uint32_t usb3_started_for_ms, int usb3_link_up) {
   if (usb3_link_up) state->usb3_link_was_up = 1;
-  if (state->usb3_link_was_up || uptime_ms / APP_USB3_WAIT_MS <= state->usb3_tries) return 0;
-  state->usb3_tries = uptime_ms / APP_USB3_WAIT_MS;
+  if (state->usb3_link_was_up || usb3_started_for_ms / APP_USB3_WAIT_MS <= state->usb3_tries) return 0;
+  state->usb3_tries = usb3_started_for_ms / APP_USB3_WAIT_MS;
   return 1;
 }

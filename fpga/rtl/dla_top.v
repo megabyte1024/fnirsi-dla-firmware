@@ -4,7 +4,7 @@
 
 `timescale 1 ns / 1 ps
 
-module dla16_top #(
+module dla_top #(
     parameter integer CHANNELS = 16
 ) (
     input  wire        clk_50m_in,
@@ -44,9 +44,10 @@ module dla16_top #(
 );
 
   localparam integer CHANNEL_BITS = CHANNELS == 32 ? 5 : 4;
-  localparam [15:0] DESIGN_ID_DLA16 = 16'h0008;
-  localparam [15:0] DESIGN_ID_DLA32 = 16'h3208;
+  localparam [15:0] DESIGN_ID_DLA16 = 16'd16009;
+  localparam [15:0] DESIGN_ID_DLA32 = 16'd32009;
   localparam [15:0] DESIGN_ID = CHANNELS == 32 ? DESIGN_ID_DLA32 : DESIGN_ID_DLA16;
+  localparam [79:0] INPUTS_IN_ORDER = CHANNELS == 32 ? 80'h7B9A_C5A9_2839_8A41_8820 : 80'hFEDC_BA98_7654_3210;
   localparam [15:0] REG_RATE = 16'h000A;
   localparam [15:0] REG_CONTROL = 16'h000B;
   localparam [15:0] REG_CHANNEL_COUNT = 16'h0019;
@@ -169,6 +170,7 @@ module dla16_top #(
   wire [15:0] reread_result;
   wire        restart_toggle;
   wire [7:0]  restarts;
+  wire [31:0] read_window;
   wire        ring_run = ring_flags[4];
   wire        skip_enable;
   wire [2:0]  skip_target;
@@ -180,7 +182,7 @@ module dla16_top #(
   reg         running = 1'b0;
   reg  [3:0]  rate_code = 4'd14;
   reg  [2:0]  lanes_log2 = 3'd4;
-  reg  [16*CHANNEL_BITS-1:0] slot_channels = CHANNELS == 32 ? 80'h7B9A_C5A9_2839_8A41_8820 : 80'hFEDC_BA98_7654_3210;
+  reg  [16*CHANNEL_BITS-1:0] slot_channels = INPUTS_IN_ORDER[16*CHANNEL_BITS-1:0];
   reg  [9:0]  sample_phase = 10'd0;
   reg  [9:0]  glitch_width = 10'd0;
   reg  [31:0] unfiltered_inputs = 32'd0;
@@ -325,7 +327,7 @@ module dla16_top #(
       .read_head(queue_head)
   );
 
-  memory_ring #(.CHANNELS(CHANNELS)) u_ring (
+  memory_ring u_ring (
       .clk_ref(clk_ref),
       .ref_locked(pll_locked),
       .clk_core(clk_core),
@@ -359,6 +361,7 @@ module dla16_top #(
       .reread_result(reread_result),
       .restart_toggle(restart_toggle),
       .restarts(restarts),
+      .read_window(read_window),
       .ddr_reset_n(ddr_reset_n),
       .ddr_cke(ddr_cke),
       .ddr_ck_p(ddr_ck_p),
@@ -428,6 +431,7 @@ module dla16_top #(
       .reread_result(reread_result),
       .restart_toggle(restart_toggle),
       .restarts(restarts),
+      .read_window(read_window),
       .skip_enable(skip_enable),
       .skip_target(skip_target),
       .fifo_read_block(fifo_read_block)

@@ -21,6 +21,7 @@
 #include "uart.h"
 #include "uptime.h"
 #include "usb3.h"
+#include "usb3_descriptors.h"
 
 enum : uint8_t {
   kTestModeBlackbox = 6,
@@ -223,6 +224,7 @@ int main(void) {
   hardware.model = read_model();
   model_kept_at_start = model_kept_over_reset();
   model_keep_over_reset(hardware.model);
+  usb3_set_model(hardware.model);
   uart_write("\r\nfnirsi-dla app ");
   uart_write_decimal(APP_VERSION_MAJOR);
   uart_write(".");
@@ -236,18 +238,19 @@ int main(void) {
   clock_init();
   fpga_link_init();
   fpga_queue_startup(&fpga_queue, fpga_design_for_model(hardware.model));
-  // A read that the FPGA does not answer blocks for milliseconds, and USB 3 needs answers within microseconds.
+  // WHY: Start USB 3 after this loop: an unanswered FPGA read blocks longer than USB 3 may wait for a reply.
   do {
     uptime_advance();
     fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
     watchdog_feed();
   } while (fpga_runner.waiting);
   usb3_init(handle, vendor, vendor_command);
+  const uint32_t usb3_started_ms = uptime_advance();
   interrupts_on();
   uint8_t reported = 0;
   for (;;) {
     const uint32_t now_ms = uptime_advance();
-    if (app_usb3_should_retry(&state, now_ms, usb3_link_up())) {
+    if (app_usb3_should_retry(&state, now_ms - usb3_started_ms, usb3_link_up())) {
       uart_write("app: no USB 3 link, trying again\r\n");
       blackbox_log(0x5C, now_ms);
       interrupts_off();

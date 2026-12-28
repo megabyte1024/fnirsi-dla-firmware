@@ -17,8 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_PDS_BIN = Path("C:/pango/PDS_2022.2-SP3/bin")
-TOP_MODULE = "dla16_top"
-PLACEMENT_SEEDS = (8, 4, None, 6, 7, 3, 5, 2)
+TOP_MODULE = "dla_top"
+PLACEMENT_SEEDS = (3, 4, 2, None, 7, 6, 8, 5)
 TIMING_MET = "All Constraints Met."
 TIMING_VIOLATED = "Slack (VIOLATED)"
 GRAY_POINTER_BUSES = (("u_fifo/write_gray", "u_fifo/write_gray_sync0"), ("u_fifo/read_gray", "u_fifo/read_gray_sync0"),
@@ -30,7 +30,6 @@ MCU_LINE_MARGIN_LIMIT_PS = 2000
 MCU_LINES_OUT = tuple(f"hspi_data[{bit}]" for bit in range(32)) + ("hspi_valid_out",)
 MCU_LINE_REGISTERS_IN = tuple(f"u_link/bus_q [{bit}]" for bit in range(32)) + ("u_link/valid_q ",)
 LONGEST_PIN_PATH_CELLS = 16
-ROUTING_ITERATION_LIMIT = 200
 ROUTING_UNROUTED_LIMIT = 100
 ROUTING_CHECK_SECONDS = 30
 STALLED_SEEDS_TO_GIVE_UP = 4
@@ -52,10 +51,11 @@ class Model:
     name: str
     out: str
     compile_options: str = ""
+    routing_iterations: int = 200
 
 
 MODELS = {16: Model("dla16", "build-fpga"),
-          32: Model("dla32", "build-fpga-32", " -defined_parameters {CHANNELS 32}")}
+          32: Model("dla32", "build-fpga-32", " -defined_parameters {CHANNELS 32}", 400)}
 
 
 def pass_throughs_by_select(sim_text: str):
@@ -131,12 +131,19 @@ def gray_pointers_safe(sim_text: str, sdf_text: str) -> bool:
 
 
 def cells_by_output(sim_text: str) -> dict:
-    by_output = {}
+    by_output, constants, selectors = {}, set(), []
     for match in ANY_CELL.finditer(sim_text):
         pins = {pin: net.strip() for pin, net in ANY_CELL_PIN.findall(match.group(3))}
+        if match.group(1) == "V_LUT5" and not any(net for pin, net in pins.items() if pin != "Y"):
+            constants.add(pins.get("Y"))
+        if match.group(1) == "V_MUX2":
+            selectors.append(pins)
         for output in ("O", "Z", "Q", "DO", "CLKOUT"):
             if output in pins:
                 by_output[pins[output]] = (match.group(1), match.group(2), pins, output)
+    for pins in selectors:
+        if pins.get("I0") in constants and pins.get("I1") in constants:
+            del pins["I0"], pins["I1"]
     return by_output
 
 
@@ -157,7 +164,9 @@ def delay_back_to_start(net: str, by_output: dict, delays: dict) -> tuple:
             return net, least, most
         kind, instance, pins, output = by_output[net]
         launching = {"V_FFSYN": "CK", "V_OSERDES": "RCLK"}.get(kind)
-        entry = launching or next(pin for pin in ("I", "I0", "CLK0") if pins.get(pin))
+        entry = launching or next((pin for pin in ("I", "I0", "CLK0", "SEL") if pins.get(pin)), None)
+        if entry is None:
+            break
         for part in (f"PORT {entry}", f"IOPATH {entry} {output}"):
             edges = delays.get(instance, {}).get(part, (0, 0))
             least, most = least + min(edges), most + max(edges)
@@ -173,8 +182,13 @@ def mcu_line_margins(sim_text: str, sdf_text: str) -> dict:
     if any(pad not in by_output for pad in MCU_LINES_OUT + (MCU_CLOCK_OUT,)) or None in registers.values():
         raise ValueError("routed design cannot be checked; no image written")
     half = MCU_CLOCK_PERIOD_PS // 2
-    _, clock_least, clock_most = delay_back_to_start(MCU_CLOCK_OUT, by_output, delays)
-    lines = [delay_back_to_start(pad, by_output, delays)[1:] for pad in MCU_LINES_OUT]
+    clock, clock_least, clock_most = delay_back_to_start(MCU_CLOCK_OUT, by_output, delays)
+    lines = []
+    for pad in MCU_LINES_OUT:
+        line_clock, least, most = delay_back_to_start(pad, by_output, delays)
+        if line_clock != clock:
+            raise ValueError("routed design cannot be checked; no image written")
+        lines.append((least, most))
     before_in, after_in = [], []
     for _, instance, pins, _ in registers.values():
         data_pad, data_least, data_most = delay_back_to_start(pins["D"], by_output, delays)
@@ -196,10 +210,10 @@ def mcu_lines_safe(sim_text: str, sdf_text: str) -> bool:
 
 def design_id(top_text: str, model: Model) -> str:
     name = f"DESIGN_ID_{model.name.upper()}"
-    match = re.search(rf"localparam\s+\[15:0\]\s+{name}\s*=\s*16'h([0-9A-Fa-f]{{4}})\s*;", top_text)
+    match = re.search(rf"localparam\s+\[15:0\]\s+{name}\s*=\s*16'd([0-9]{{5}})\s*;", top_text)
     if match is None:
-        raise ValueError(f"no {name} in fpga/rtl/dla16_top.v")
-    return match.group(1).upper()
+        raise ValueError(f"no {name} in fpga/rtl/dla_top.v")
+    return match.group(1)
 
 
 def marked_image(bitstream: bytes, top_text: str, model: Model) -> bytes:
@@ -207,11 +221,11 @@ def marked_image(bitstream: bytes, top_text: str, model: Model) -> bytes:
     return bitstream + mark.encode("ascii")
 
 
-def routing_stalled(log_text: str) -> bool:
+def routing_stalled(log_text: str, iteration_limit: int) -> bool:
     last = None
     for last in UNROUTED.finditer(log_text):
         pass
-    return (last is not None and int(last.group(2)) >= ROUTING_ITERATION_LIMIT
+    return (last is not None and int(last.group(2)) >= iteration_limit
             and int(last.group(1)) > ROUTING_UNROUTED_LIMIT)
 
 
@@ -319,7 +333,7 @@ def seed_runner(fpga: Path, model: Model, out: Path, pds_bin: Path):
                     returncode = process.wait(timeout=ROUTING_CHECK_SECONDS)
                     break
                 except subprocess.TimeoutExpired:
-                    if routing_stalled(log.read_text(errors="replace")):
+                    if routing_stalled(log.read_text(errors="replace"), model.routing_iterations):
                         subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True)
                         process.wait()
                         return "routing stalled"
@@ -330,7 +344,10 @@ def seed_runner(fpga: Path, model: Model, out: Path, pds_bin: Path):
         netlist = work / "generate_netlist"
         sim_text = (netlist / f"{TOP_MODULE}_sim.v").read_text(encoding="latin-1")
         sdf_text = (netlist / f"{TOP_MODULE}_sta.sdf").read_text(encoding="latin-1")
-        if not gray_pointers_safe(sim_text, sdf_text) or not mcu_lines_safe(sim_text, sdf_text):
+        try:
+            if not gray_pointers_safe(sim_text, sdf_text) or not mcu_lines_safe(sim_text, sdf_text):
+                return "timing missed"
+        except ValueError:
             return "timing missed"
         return "timing met"
 

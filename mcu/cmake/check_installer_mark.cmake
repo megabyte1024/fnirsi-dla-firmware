@@ -3,7 +3,7 @@
 cmake_minimum_required(VERSION 3.30...4.4)
 
 if(NOT IMAGE)
-  message(FATAL_ERROR "usage: cmake -DIMAGE=<dla16_installer.bin> -P check_installer_mark.cmake")
+  message(FATAL_ERROR "usage: cmake -DIMAGE=<dla_installer.bin> -P check_installer_mark.cmake")
 endif()
 if(NOT EXISTS ${IMAGE})
   message(FATAL_ERROR "${IMAGE}: no such file")
