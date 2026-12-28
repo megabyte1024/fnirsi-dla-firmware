@@ -4,7 +4,9 @@
 
 `timescale 1 ns / 1 ps
 
-module dla16_top (
+module dla16_top #(
+    parameter integer CHANNELS = 16
+) (
     input  wire        clk_50m_in,
     input  wire        hspi_clk_in,
     input  wire        hspi_request_in,
@@ -19,8 +21,8 @@ module dla16_top (
     output wire        led_red_n,
     output wire        led_green_n,
     output wire        led_blue_n,
-    input  wire [15:0] input_p,
-    input  wire [15:0] input_n,
+    input  wire [CHANNELS-1:0] input_p,
+    input  wire [CHANNELS-1:0] input_n,
     output wire [3:0]  pwm_out,
     output wire        threshold_level,
     output wire        threshold_sign,
@@ -41,7 +43,10 @@ module dla16_top (
     inout  wire [1:0]  ddr_dqs_n
 );
 
-  localparam [15:0] DESIGN_ID = 16'h0008;
+  localparam integer CHANNEL_BITS = CHANNELS == 32 ? 5 : 4;
+  localparam [15:0] DESIGN_ID_DLA16 = 16'h0008;
+  localparam [15:0] DESIGN_ID_DLA32 = 16'h3208;
+  localparam [15:0] DESIGN_ID = CHANNELS == 32 ? DESIGN_ID_DLA32 : DESIGN_ID_DLA16;
   localparam [15:0] REG_RATE = 16'h000A;
   localparam [15:0] REG_CONTROL = 16'h000B;
   localparam [15:0] REG_CHANNEL_COUNT = 16'h0019;
@@ -59,6 +64,7 @@ module dla16_top (
   localparam [15:0] REG_DESIGN_ID = 16'h00E1;
   localparam [15:0] REG_GLITCH_WIDTH = 16'h00E2;
   localparam [15:0] REG_UNFILTERED_INPUTS = 16'h00E3;
+  localparam [15:0] REG_UNFILTERED_INPUTS_HIGH = 16'h00E4;
   localparam [15:0] REG_SAMPLE_PHASE = 16'h00E6;
   localparam [15:0] REG_BAD_WINDOW_WORDS = 16'h00E7;
   localparam [15:0] REG_BAD_HEADER_LOW = 16'h00E8;
@@ -94,8 +100,8 @@ module dla16_top (
   wire        clk_core;
   wire        pll_locked;
   wire        rclk;
-  wire [127:0] fast_samples;
-  wire [127:0] filtered_samples;
+  wire [CHANNELS*8-1:0] fast_samples;
+  wire [CHANNELS*8-1:0] filtered_samples;
   wire        fast_ready;
 
   wire        bus_drive;
@@ -174,10 +180,10 @@ module dla16_top (
   reg         running = 1'b0;
   reg  [3:0]  rate_code = 4'd14;
   reg  [2:0]  lanes_log2 = 3'd4;
-  reg  [63:0] slot_channels = 64'hFEDC_BA98_7654_3210;
+  reg  [16*CHANNEL_BITS-1:0] slot_channels = CHANNELS == 32 ? 80'h7B9A_C5A9_2839_8A41_8820 : 80'hFEDC_BA98_7654_3210;
   reg  [9:0]  sample_phase = 10'd0;
   reg  [9:0]  glitch_width = 10'd0;
-  reg  [15:0] unfiltered_inputs = 16'd0;
+  reg  [31:0] unfiltered_inputs = 32'd0;
   reg  [2:0]  credit_sync = 3'b000;
   reg  [2:0]  credits = BLOCKS_IN_FLIGHT;
   wire        credit_edge = credit_sync[2] ^ credit_sync[1];
@@ -263,7 +269,7 @@ module dla16_top (
       .locked(pll_locked)
   );
 
-  fast_inputs u_fast (
+  fast_inputs #(.CHANNELS(CHANNELS)) u_fast (
       .clk_ref(clk_ref),
       .ref_locked(pll_locked),
       .pads(input_p),
@@ -272,15 +278,15 @@ module dla16_top (
       .ready(fast_ready)
   );
 
-  glitch_filter u_glitch_filter (
+  glitch_filter #(.CHANNELS(CHANNELS)) u_glitch_filter (
       .clk(rclk),
       .width(glitch_width),
-      .unfiltered(unfiltered_inputs),
+      .unfiltered(unfiltered_inputs[CHANNELS-1:0]),
       .samples(fast_samples),
       .filtered(filtered_samples)
   );
 
-  capture_core u_capture (
+  capture_core #(.CHANNELS(CHANNELS), .CHANNEL_BITS(CHANNEL_BITS)) u_capture (
       .clk(rclk),
       .enable(capture_run_sync[2]),
       .rate_code(rate_code),
@@ -319,7 +325,7 @@ module dla16_top (
       .read_head(queue_head)
   );
 
-  memory_ring u_ring (
+  memory_ring #(.CHANNELS(CHANNELS)) u_ring (
       .clk_ref(clk_ref),
       .ref_locked(pll_locked),
       .clk_core(clk_core),
@@ -577,7 +583,8 @@ module dla16_top (
       if (access_register == REG_LIGHT) light <= write_value[2:0];
       if (access_register == REG_SAMPLE_PHASE) sample_phase <= write_value[9:0];
       if (access_register == REG_GLITCH_WIDTH) glitch_width <= write_value[9:0];
-      if (access_register == REG_UNFILTERED_INPUTS) unfiltered_inputs <= write_value;
+      if (access_register == REG_UNFILTERED_INPUTS) unfiltered_inputs[15:0] <= write_value;
+      if (access_register == REG_UNFILTERED_INPUTS_HIGH && CHANNELS == 32) unfiltered_inputs[31:16] <= write_value;
       if (access_register == REG_ARM && write_value[0]) armed <= 1'b1;
       if (access_register == REG_RATE) rate_code <= write_value[3:0];
       if (access_register == REG_CHANNEL_COUNT) begin
@@ -586,12 +593,15 @@ module dla16_top (
           8'h00: lanes_log2 <= 3'd1;
           8'h10: lanes_log2 <= 3'd2;
           8'h20: lanes_log2 <= 3'd3;
+          8'h40: lanes_log2 <= CHANNELS == 32 ? 3'd5 : 3'd4;
           default: lanes_log2 <= 3'd4;
         endcase
       end
       if (access_register >= REG_CHANNEL_ORDER_FIRST && access_register <= REG_CHANNEL_ORDER_LAST) begin
         for (order_slot = 0; order_slot < 8; order_slot = order_slot + 1)
-          if (order_index == order_slot[3:0]) slot_channels[order_slot*8 +: 8] <= {write_value[11:8], write_value[3:0]};
+          if (order_index == order_slot[3:0])
+            slot_channels[order_slot*2*CHANNEL_BITS +: 2*CHANNEL_BITS] <= {write_value[8 +: CHANNEL_BITS],
+                                                                          write_value[0 +: CHANNEL_BITS]};
       end
       if (access_register == REG_CONTROL) begin
         if (write_value[0]) begin
@@ -621,7 +631,8 @@ module dla16_top (
       REG_DESIGN_ID[7:0]: read_value <= DESIGN_ID;
       REG_SAMPLE_PHASE[7:0]: read_value <= {6'd0, sample_phase};
       REG_GLITCH_WIDTH[7:0]: read_value <= {6'd0, glitch_width};
-      REG_UNFILTERED_INPUTS[7:0]: read_value <= unfiltered_inputs;
+      REG_UNFILTERED_INPUTS[7:0]: read_value <= unfiltered_inputs[15:0];
+      REG_UNFILTERED_INPUTS_HIGH[7:0]: read_value <= unfiltered_inputs[31:16];
       REG_LIGHT[7:0]: read_value <= {13'd0, light};
       REG_GOOD_PACKETS[7:0]: read_value <= good_packets;
       REG_BAD_PACKETS[7:0]: read_value <= bad_packets;

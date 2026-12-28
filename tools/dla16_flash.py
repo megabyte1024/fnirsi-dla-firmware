@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
-"""Install project bootloader and firmware on FNIRSI DLA-16 logic analyzer.
+"""Install project bootloader and firmware on FNIRSI DLA-16 or DLA-32 logic analyzer.
 
 usage: python dla16_flash.py status
        python dla16_flash.py mcu FILE
        python dla16_flash.py bootloader BOOTLOADER.bin FIRMWARE.bin
-       python dla16_flash.py full FILE [--force] [--rewrite]
-       python dla16_flash.py fpga FILE [--force] [--rewrite]
+       python dla16_flash.py full FILE [--force] [--rewrite] [--dla32]
+       python dla16_flash.py fpga FILE [--force] [--rewrite] [--dla32]
 
 status       show what runs on analyzer: firmware version and whose firmware it is, or which bootloader
 mcu          install MCU firmware from FILE over USB through project bootloader (case stays closed). FILE:
@@ -26,6 +26,8 @@ fpga         same for FPGA part only, through project bootloader. FILE: firmware
 --force      write FPGA image that is not known, or onto flash chip with other id. FPGA image of
              other model is always refused.
 --rewrite    write FPGA image even if analyzer holds it already (FNIRSI's bootloader always writes it).
+--dla32      analyzer is a DLA-32. Firmware says which model it is, a bootloader does not: script then
+             assumes a DLA-16 and refuses FPGA image for DLA-32. Needed to repeat an interrupted write on a DLA-32.
 
 mcu, full and fpga: when USB drops during transfer, script waits up to 60 s for analyzer to return,
 then starts same image again from its start, at most 3 attempts per image. FNIRSI's bootloader: any
@@ -73,7 +75,8 @@ OUR_BOOTLOADER_MARK = 1
 FNIRSI_BOOTLOADER_MARK = 0
 FNIRSI_ANSWER_BYTES = PACKET
 FNIRSI_ATTEMPTS = 8
-ANALYZER_CHANNELS = 16
+DEVICE_NAME_AT = 13
+CHANNELS_OF_DEVICE_NAME = {b"DL16": 16, b"DL32": 32}
 FLASH_ID = bytes([0x85, 0x20, 0x18])
 FPGA_LIMIT = 0x100000
 FPGA_MIN_BYTES = 8
@@ -579,13 +582,44 @@ def fpga_image_from_file(path, force):
     if not FPGA_MIN_BYTES <= len(image) <= FPGA_LIMIT:
         raise FlashError(f"FPGA image of {grouped(len(image))} bytes is not allowed (at most {grouped(FPGA_LIMIT)} "
                          "bytes); nothing written")
-    if model is not None and model != ANALYZER_CHANNELS:
-        raise FlashError(f"FPGA image is for {model}-channel model, not for DLA-16 ({ANALYZER_CHANNELS} channels); "
-                         "nothing written")
     if model is None and not force:
-        raise FlashError(f"FPGA image CRC {crc:08x} is not known for DLA-16; nothing written "
-                         "(--force writes it anyway)")
-    return image, name
+        raise FlashError(f"FPGA image CRC {crc:08x} is not known; nothing written (--force writes it anyway)")
+    return image, name, model
+
+
+def reported_channels(dla, reply):
+    if not application_running(reply):
+        return None
+    data = dla.exchange(b"\x0a\x10", "device data query")
+    if data is None or data[:2] != b"\x0a\x02":
+        return None
+    return CHANNELS_OF_DEVICE_NAME.get(bytes(data[DEVICE_NAME_AT:DEVICE_NAME_AT + 4]))
+
+
+def repeat_command(command, path, force, rewrite):
+    script, file = (f'"{name}"' if " " in name else name for name in (sys.argv[0], path))
+    options = " --force" * force + " --rewrite" * rewrite
+    return f"python {script} {command} {file}{options} --dla32"
+
+
+def analyzer_channels(dla, reply, fpga, dla32, repeat):
+    channels = reported_channels(dla, reply)
+    if channels is not None:
+        return channels
+    if dla32:
+        return 32
+    unread = f"{'firmware' if application_running(reply) else 'bootloader'} does not say which model this analyzer is"
+    if fpga[2] == 32:
+        raise FlashError(f"FPGA image is for DLA-32, and {unread}; nothing written. If it is a DLA-32, run: {repeat}")
+    print(f"Note: {unread}; DLA-16 assumed.")
+    return 16
+
+
+def refuse_other_model(channels, fpga):
+    model = fpga[2]
+    if model is not None and model != channels:
+        raise FlashError(f"FPGA image is for {model}-channel model, not for DLA-{channels} ({channels} channels); "
+                         "nothing written")
 
 
 def mcu_part_from_container(path):
@@ -983,9 +1017,13 @@ def update_through_fnirsi_bootloader(dla, mcu, fpga, command, entered_from_firmw
     print("Unplug analyzer and plug it in again to load FPGA image.")
 
 
-def update_through_bootloader(dla, mcu, fpga, force, rewrite, command):
+def update_through_bootloader(dla, mcu, fpga, force, rewrite, dla32, command, path):
     reply = version_reply(dla)
     print(f"Now: {describe(reply)}.")
+    channels = analyzer_channels(dla, reply, fpga, dla32, repeat_command(command, path, force, rewrite))
+    refuse_other_model(channels, fpga)
+    if channels == 32:
+        command += " --dla32"
     had_firmware = application_running(reply)
     if had_firmware:
         reply = enter_bootloader(dla)
@@ -1029,23 +1067,23 @@ def open_analyzer(dla):
     return dla
 
 
-def install_full(path, force=False, rewrite=False, dla=None):
+def install_full(path, force=False, rewrite=False, dla32=False, dla=None):
     mcu = mcu_part_from_container(path)
     fpga = fpga_image_from_file(path, force)
     print(f"{os.path.basename(path)}: MCU part {mcu[2]}, FPGA part {fpga[1]}, "
           f"FPGA image CRC {zlib.crc32(fpga[0]):08x}.")
     dla = open_analyzer(dla)
     try:
-        update_through_bootloader(dla, mcu, fpga, force, rewrite, "full")
+        update_through_bootloader(dla, mcu, fpga, force, rewrite, dla32, "full", path)
     finally:
         dla.close()
 
 
-def install_fpga(path, force=False, rewrite=False, dla=None):
+def install_fpga(path, force=False, rewrite=False, dla32=False, dla=None):
     fpga = fpga_image_from_file(path, force)
     dla = open_analyzer(dla)
     try:
-        update_through_bootloader(dla, None, fpga, force, rewrite, "fpga")
+        update_through_bootloader(dla, None, fpga, force, rewrite, dla32, "fpga", path)
     finally:
         dla.close()
 
@@ -1218,7 +1256,9 @@ def show_status():
     try:
         dla.drain()
         reply = version_reply(dla)
-        print(f"DLA-16: {describe(reply)}.")
+        channels = reported_channels(dla, reply)
+        name = f"DLA-{channels}" if channels is not None else "DLA-16 or DLA-32 (model not reported)"
+        print(f"{name}: {describe(reply)}.")
     finally:
         dla.close()
 
@@ -1230,8 +1270,8 @@ def main(argv):
     command = argv[1]
     files = [argument for argument in argv[2:] if not argument.startswith("--")]
     options = [argument for argument in argv[2:] if argument.startswith("--")]
-    flags = {"force": "--force" in options, "rewrite": "--rewrite" in options}
-    update_options_known = set(options) <= {"--force", "--rewrite"}
+    flags = {"force": "--force" in options, "rewrite": "--rewrite" in options, "dla32": "--dla32" in options}
+    update_options_known = set(options) <= {"--force", "--rewrite", "--dla32"}
     try:
         if command == "status" and not files and not options:
             show_status()

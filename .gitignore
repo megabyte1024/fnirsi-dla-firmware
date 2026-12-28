@@ -4,4 +4,5 @@ build-host/
 build-logs/
 /dist/
 build-fpga/
+build-fpga-32/
 build-host-msvc/

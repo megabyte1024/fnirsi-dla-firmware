@@ -54,6 +54,8 @@ static uint8_t standard_scratch[2];
 static struct Usb3DeviceStatus device_status;
 static volatile uint8_t configured;
 static volatile uint8_t link_up;
+static volatile uint8_t enumerated;
+static uint8_t enumeration_ending;
 static uint8_t pending_address;
 static uint8_t address_pending;
 static uint8_t command_burst_armed;
@@ -276,6 +278,7 @@ static void control_setup(void) {
   USBSS_UEP0_RX_CTRL = 0;
   USBSS_UEP0_TX_CTRL = 0;
   address_pending = 0;
+  enumeration_ending = 0;
   reply_crossed_by_setup |= reply_offered;
   end_turn(USB3_SLOT_CONTROL);
   if (!setup_arrived()) {
@@ -284,6 +287,7 @@ static void control_setup(void) {
   }
   usb3_setup_parse(control_buffer, &setup);
   empty_control_buffer();
+  enumeration_ending = (uint8_t)usb3_setup_ends_enumeration(&setup, &kDescriptors);
   if (usb3_setup_is_standard(&setup)) {
     answer = usb3_standard_answer(&setup, &kDescriptors, &device_status, standard_scratch);
   } else {
@@ -317,6 +321,7 @@ static void control_out_done(void) {
       configured = 0;
       usb3_link_set_address(pending_address);
     }
+    if (enumeration_ending) enumerated = 1;
     USBSS_UEP0_RX_CTRL = 0;
     USBSS_UEP0_TX_CTRL = 0;
     end_turn(USB3_SLOT_CONTROL);
@@ -443,7 +448,6 @@ void usb3_link_interrupt(void) {
   if ((events & (USB3_LINK_EVENT_READY | USB3_LINK_EVENT_DETACHED | USB3_LINK_EVENT_NO_TERMINATION)) != 0) {
     configured = 0;
   }
-  if ((events & USB3_LINK_EVENT_READY) != 0) link_up = 1;
   if ((flags & (USB3_FLAG_HOT_RESET | USB3_FLAG_WARM_RESET)) != 0) reset_seen = 1;
   if ((flags & USB3_FLAG_HOT_RESET) != 0) {
     USBSS_UEP0_RX_CTRL = 0;
@@ -463,6 +467,8 @@ void usb3_link_interrupt(void) {
 int usb3_configured(void) { return configured; }
 
 int usb3_link_up(void) { return link_up; }
+
+int usb3_enumerated(void) { return enumerated; }
 
 void usb3_stop(void) { usb3_link_stop(); }
 
