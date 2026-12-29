@@ -13,7 +13,11 @@ interrupt_vectors:
     .endr
     j usb3_stub
     j usb3_link_stub
-    .rept 6
+    .rept 3
+    j unexpected_interrupt
+    .endr
+    j usb2_stub
+    .rept 2
     j unexpected_interrupt
     .endr
     j hspi_stub
@@ -29,6 +33,10 @@ usb3_stub:
 
 usb3_link_stub:
     jal usb3_link_interrupt
+    mret
+
+usb2_stub:
+    jal usb2_device_interrupt
     mret
 
 hspi_stub:

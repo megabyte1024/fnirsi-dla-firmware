@@ -41,6 +41,10 @@
 
 #define WRITE(reg, value) {FPGA_STEP_WRITE, (reg), (value)}
 #define AWAIT_DESIGN(id, ms) {FPGA_STEP_AWAIT_DESIGN, (id), (ms)}
+#define IDLE_BEFORE_RELOAD_MS 1000u
+#define NO_DESIGN 0u
+#define IDLE(ms) {FPGA_STEP_IDLE, 0u, (ms)}
+#define RELOAD_FPGA {FPGA_STEP_RELOAD_FPGA, 0u, 0u}
 #define LOOK(light) WRITE(REG_LIGHT, (light))
 #define IDLE_LOOK LOOK(LIGHT_RED)
 #define READY_LOOK LOOK(LIGHT_GREEN)
@@ -89,7 +93,11 @@ uint16_t fpga_design_for_model(uint8_t model) {
 }
 
 int fpga_queue_startup(struct FpgaQueue* queue, uint16_t design) {
+  // WHY: Unplugged after a capture, inputs read a constant 1 until a loaded FPGA idles and loses its supply.
   const struct FpgaStep kSteps[] = {
+      AWAIT_DESIGN(design, DESIGN_TIMEOUT_MS),
+      IDLE(IDLE_BEFORE_RELOAD_MS),
+      RELOAD_FPGA,
       AWAIT_DESIGN(design, DESIGN_TIMEOUT_MS),
       IDLE_LOOK,
   };
@@ -308,11 +316,19 @@ static void drop_rest_of_start(struct FpgaQueue* queue) {
   }
 }
 
+static void start_wait(struct FpgaRunner* runner, const struct FpgaPort* port, uint32_t ms, uint16_t design) {
+  runner->wait_start_ms = port->now_ms();
+  runner->wait_ms = ms;
+  runner->awaited_design = design;
+  runner->waiting = 1;
+}
+
 void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const struct FpgaPort* port) {
   struct FpgaStep step;
   if (runner->waiting) {
     uint16_t design = 0;
-    const int answered = port->read(REG_DESIGN_ID, &design) == 0 && design == runner->awaited_design;
+    const int answered = runner->awaited_design != NO_DESIGN && port->read(REG_DESIGN_ID, &design) == 0 &&
+                         design == runner->awaited_design;
     if (!answered && (uint32_t)(port->now_ms() - runner->wait_start_ms) < runner->wait_ms) return;
     runner->waiting = 0;
   }
@@ -342,11 +358,14 @@ void fpga_runner_poll(struct FpgaRunner* runner, struct FpgaQueue* queue, const 
       case FPGA_STEP_DATA_STOP:
         port->stop_data();
         break;
+      case FPGA_STEP_RELOAD_FPGA:
+        port->reload_fpga();
+        break;
       case FPGA_STEP_AWAIT_DESIGN:
-        runner->wait_start_ms = port->now_ms();
-        runner->wait_ms = step.value;
-        runner->awaited_design = step.reg;
-        runner->waiting = 1;
+        start_wait(runner, port, step.value, step.reg);
+        return;
+      case FPGA_STEP_IDLE:
+        start_wait(runner, port, step.value, NO_DESIGN);
         return;
     }
   }

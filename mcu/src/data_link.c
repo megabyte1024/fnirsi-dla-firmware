@@ -16,7 +16,7 @@
 #include "interrupts.h"
 #include "little_endian.h"
 #include "uptime.h"
-#include "usb3.h"
+#include "usb.h"
 #include "blackbox.h"
 
 #define FLAG_TRANSMIT_DONE 0x01u
@@ -81,7 +81,7 @@ static void offer_next(void) {
   struct DataTransfer transfer;
   if (data_path_next(&path, &transfer)) {
     ++transfers;
-    usb3_sample_send(ring + transfer.offset, transfer.packets, transfer.last_bytes);
+    usb_sample_send(ring + transfer.offset, transfer.packets, transfer.last_bytes);
     plan_fast();
   }
 }
@@ -91,11 +91,11 @@ static void sample_done(uint8_t packets_left);
 static void hold(void) {
   data_path_hold(&path);
   fast_ready = 0;
-  usb3_sample_reset(sample_done);
+  usb_sample_reset(sample_done);
 }
 
 static void hold_while_usb_unconfigured(void) {
-  if (!usb3_configured() && !path.held) hold();
+  if (!usb_configured() && !path.held) hold();
 }
 
 int data_link_fast(uint32_t* address) {
@@ -134,13 +134,13 @@ static void advance(void) {
 }
 
 static void send_end_marker_if_due(void) {
-  if (data_path_end_marker_now(&path)) usb3_sample_send(ring, 1, 0);
+  if (data_path_end_marker_now(&path)) usb_sample_send(ring, 1, 0);
 }
 
 static void sample_done(uint8_t packets_left) {
   if (data_path_end_marker_in_flight(&path)) {
     if (packets_left != 0) {
-      usb3_sample_send(ring, 1, 0);
+      usb_sample_send(ring, 1, 0);
     } else {
       data_path_end_marker_done(&path);
       offer_next();
@@ -181,7 +181,7 @@ void data_link_start(uint16_t kept_blocks) {
   partial_takes = 0;
   fault_logged = 0;
   resume_phase = kResumeNone;
-  usb3_sample_reset(sample_done);
+  usb_sample_reset(sample_done);
   running = 1;
   interrupts_enable_hspi();
 }
@@ -340,7 +340,7 @@ static void answer_resume(uint8_t refused) {
 }
 
 static void send_again(void) {
-  usb3_sample_reset(sample_done);
+  usb_sample_reset(sample_done);
   data_path_let_go(&path);
   grant_blocks();
 }
@@ -409,7 +409,7 @@ void data_link_poll(uint32_t now_ms) {
     transfers_seen = transfers;
     last_data_ms = now_ms;
   } else if (now_ms - last_data_ms >= DATA_IDLE_MARKER_MS && data_path_idle_marker_now(&path)) {
-    usb3_sample_send(ring, 1, 0);
+    usb_sample_send(ring, 1, 0);
   }
 }
 

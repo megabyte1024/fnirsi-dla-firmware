@@ -12,7 +12,7 @@ struct FpgaRunner;
 struct DataBlocks;
 
 #define APP_VERSION_MAJOR 0u
-#define APP_VERSION_MINOR 91u
+#define APP_VERSION_MINOR 93u
 #define APP_REPLY_BYTES 64u
 #define APP_VENDOR_REPLY_BYTES 24u
 #define APP_OWN_MARK "megabyte"
@@ -28,7 +28,6 @@ struct DataBlocks;
 #define APP_USB_DROP_MAX_MS 5000u
 #define APP_FPGA_BAD_LENGTH 0xFFu
 #define APP_WATCHDOG_GRACE_MS 10000u
-#define APP_USB3_WAIT_MS 4000u
 
 struct AppStreamState {
   uint8_t fault;
@@ -48,6 +47,7 @@ struct AppHardware {
   struct FpgaRunner* fpga_runner;
   void (*fault_start)(uint8_t fault);
   uint8_t (*ask_resume)(uint32_t block);
+  uint8_t (*usb_generation)(void);
 };
 
 struct AppUsbDrop {
@@ -59,8 +59,6 @@ struct AppState {
   uint8_t rate_index;
   int16_t centivolts;
   uint8_t usb_was_enumerated;
-  uint8_t usb3_link_was_up;
-  uint32_t usb3_tries;
   uint32_t starts_refused;
   uint8_t threshold_applied;
   int16_t threshold_applied_centivolts;
@@ -73,7 +71,6 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
 void app_forget_threshold(struct AppState* state);
 int app_take_usb_drop(struct AppState* state, struct AppUsbDrop* drop);
 int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_enumerated);
-int app_usb3_should_retry(struct AppState* state, uint32_t usb3_started_for_ms, int usb3_link_up);
 uint16_t app_resume_reply(const struct DataBlocks* blocks, uint8_t* reply);
 uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index,
                             uint16_t max_length, uint8_t* reply);

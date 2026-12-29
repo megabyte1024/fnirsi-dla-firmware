@@ -3,8 +3,8 @@
 
 usage: python fpga/build.py [--model 16|32] [--pds-bin DIR] [--jobs N]
 Result: build-fpga/dla16_fpga.bin, or build-fpga-32/dla32_fpga.bin with --model 32. --pds-bin: folder of PDS programs
-(default C:/pango/PDS_2022.2-SP3/bin, or environment variable PDS_BIN). --jobs: most PDS processes run at once (default
-and most: physical CPU cores).
+(default C:/pango/PDS_2024.2-SP2-EN-ads/bin, or environment variable PDS_BIN). --jobs: most PDS processes run at once
+(default and most: physical CPU cores).
 """
 import argparse
 import concurrent.futures
@@ -16,7 +16,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-DEFAULT_PDS_BIN = Path("C:/pango/PDS_2022.2-SP3/bin")
+DEFAULT_PDS_BIN = Path("C:/pango/PDS_2024.2-SP2-EN-ads/bin")
 TOP_MODULE = "dla_top"
 PLACEMENT_SEEDS = (3, 4, 2, None, 7, 6, 8, 5)
 TIMING_MET = "All Constraints Met."
@@ -33,14 +33,16 @@ LONGEST_PIN_PATH_CELLS = 16
 ROUTING_UNROUTED_LIMIT = 100
 ROUTING_CHECK_SECONDS = 30
 STALLED_SEEDS_TO_GIVE_UP = 4
-UNROUTED = re.compile(r"Unrouted nets (\d+) at the end of iteration (\d+)\.")
+UNROUTED_2022 = r"Unrouted nets (\d+) at the end of iteration (\d+)\."
+UNROUTED_2024 = r"Unrouted (?:general )?nets at iteration (\d+) \([^)\n]*\): (\d+)(?=[(\n])"
+UNROUTED = re.compile(f"{UNROUTED_2022}|{UNROUTED_2024}")
 FLOP = re.compile(r"V_FFSYN\b[^\n]*\n(?:[^\n]*\n)*?\s*\\(\S+)\s*\(\s*\n((?:\s*\.[A-Z]+ \([^\n]*\n)+)")
 FLOP_PIN = re.compile(r"\.([A-Z]+) \((.*?)\s*\)\s*[,)]")
 PASS_THROUGH = re.compile(r"V_MUX2 \\(\S+)\s*\(\s*\n((?:\s*\.[A-Z0-9]+ \([^\n]*\n)+)")
 MCU_PAD_PREFIX = "hspi_"
 MCU_CLOCK_OUT = "hspi_clk_out"
 MCU_CLOCK_IN = "hspi_clk_in"
-ANY_CELL = re.compile(r"\n    (V_\w+)\s[^;]*?\\(\S+)\s+\(\s*\n((?:\s*\.\w+ \([^\n]*\n)+)")
+ANY_CELL = re.compile(r"\n(?:\(\*[^\n]*?\*\))?    (V_\w+)\s[^;]*?\\(\S+)\s+\(\s*\n((?:\s*\.\w+ \([^\n]*\n)+)")
 ANY_CELL_PIN = re.compile(r"\.(\w+) \((.*?)\s*\)\s*[,)]")
 ANY_CELL_DELAY = re.compile(r"\( ((?:PORT|IOPATH) \S+(?: \S+)?) \((\d+)\) \((\d+)\) \)")
 PASS_THROUGH_PIN = re.compile(r"\.([A-Z0-9]+) \((.*?)\s*\)\s*[,)]")
@@ -75,6 +77,10 @@ def flops_by_pin(sim_text: str):
     return by_output, by_input
 
 
+def netlist_name(sdf_name: str) -> str:
+    return re.sub(r"\\(.)", r"\1", sdf_name)
+
+
 def sdf_delays(sdf_text: str):
     cells = {}
     for body in sdf_text.split("( CELL")[1:]:
@@ -86,7 +92,7 @@ def sdf_delays(sdf_text: str):
         select_to_output = re.search(r"IOPATH SEL Z \((\d+)\)", body)
         if select_to_output:
             ports["SEL to Z"] = int(select_to_output.group(1))
-        cells[instance.group(1).replace("\\/", "/")] = (ports, int(clock_to_output.group(1)) if clock_to_output else 0)
+        cells[netlist_name(instance.group(1))] = (ports, int(clock_to_output.group(1)) if clock_to_output else 0)
     return cells
 
 
@@ -138,7 +144,7 @@ def cells_by_output(sim_text: str) -> dict:
             constants.add(pins.get("Y"))
         if match.group(1) == "V_MUX2":
             selectors.append(pins)
-        for output in ("O", "Z", "Q", "DO", "CLKOUT"):
+        for output in ("O", "Z", "Q", "DO", "CLKOUT", "CLK_USCM"):
             if output in pins:
                 by_output[pins[output]] = (match.group(1), match.group(2), pins, output)
     for pins in selectors:
@@ -152,7 +158,7 @@ def delays_by_cell(sdf_text: str) -> dict:
     for body in sdf_text.split("( CELL")[1:]:
         instance = re.search(r"\( INSTANCE (\S+) \)", body)
         if instance is not None:
-            cells[instance.group(1).replace("\\/", "/")] = {
+            cells[netlist_name(instance.group(1))] = {
                 pins: (int(rise), int(fall)) for pins, rise, fall in ANY_CELL_DELAY.findall(body)}
     return cells
 
@@ -164,7 +170,7 @@ def delay_back_to_start(net: str, by_output: dict, delays: dict) -> tuple:
             return net, least, most
         kind, instance, pins, output = by_output[net]
         launching = {"V_FFSYN": "CK", "V_OSERDES": "RCLK"}.get(kind)
-        entry = launching or next((pin for pin in ("I", "I0", "CLK0", "SEL") if pins.get(pin)), None)
+        entry = launching or next((pin for pin in ("I", "I0", "CLK0", "CLK_A", "SEL") if pins.get(pin)), None)
         if entry is None:
             break
         for part in (f"PORT {entry}", f"IOPATH {entry} {output}"):
@@ -225,8 +231,11 @@ def routing_stalled(log_text: str, iteration_limit: int) -> bool:
     last = None
     for last in UNROUTED.finditer(log_text):
         pass
-    return (last is not None and int(last.group(2)) >= iteration_limit
-            and int(last.group(1)) > ROUTING_UNROUTED_LIMIT)
+    if last is None:
+        return False
+    nets_2022, iteration_2022, iteration_2024, nets_2024 = last.groups()
+    return (int(iteration_2022 or iteration_2024) >= iteration_limit
+            and int(nets_2022 or nets_2024) > ROUTING_UNROUTED_LIMIT)
 
 
 def timing_met(report_text: str) -> bool:

@@ -53,6 +53,7 @@ static uint8_t vendor_reply[kVendorReplyBytes];
 static uint8_t standard_scratch[2];
 static struct Usb3DeviceStatus device_status;
 static volatile uint8_t configured;
+static volatile uint8_t link_trained;
 static volatile uint8_t link_up;
 static volatile uint8_t enumerated;
 static uint8_t enumeration_ending;
@@ -77,8 +78,11 @@ static uint8_t control_receives;
 static uint32_t control_left[kSetupWords];
 
 static const struct Usb3Descriptors kDescriptors = {
-    usb3_device_descriptor, usb3_config_descriptor, usb3_bos_descriptor, usb3_string_descriptors,
-    USB3_STRING_DESCRIPTORS,
+    .device = usb3_device_descriptor,
+    .config = usb3_config_descriptor,
+    .bos = usb3_bos_descriptor,
+    .strings = usb3_string_descriptors,
+    .string_count = USB3_STRING_DESCRIPTORS,
 };
 
 static uint32_t packets_of(uint32_t control) { return (control >> USB3_EP_PACKETS_SHIFT) & USB3_EP_PACKETS_MASK; }
@@ -221,6 +225,7 @@ void usb3_init(Usb3CommandHandler handler, Usb3VendorHandler vendor, Usb3VendorC
   command_handler = handler;
   vendor_handler = vendor;
   vendor_command_handler = vendor_command;
+  link_trained = 0;
   set_serial_from_chip_id();
   blackbox_log(1, 0);
   USBHS_USB_CONTROL = 0;
@@ -445,6 +450,7 @@ void usb3_link_interrupt(void) {
   const uint32_t flags = USBSS_LINK_INT_FLAG;
   blackbox_log(0x10, flags);
   const uint32_t events = usb3_link_service();
+  if ((events & USB3_LINK_EVENT_READY) != 0) link_trained = 1;
   if ((events & (USB3_LINK_EVENT_READY | USB3_LINK_EVENT_DETACHED | USB3_LINK_EVENT_NO_TERMINATION)) != 0) {
     configured = 0;
   }
@@ -465,6 +471,8 @@ void usb3_link_interrupt(void) {
 }
 
 int usb3_configured(void) { return configured; }
+
+int usb3_link_trained(void) { return link_trained; }
 
 int usb3_link_up(void) { return link_up; }
 

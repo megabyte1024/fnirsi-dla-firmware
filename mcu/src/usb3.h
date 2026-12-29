@@ -17,6 +17,7 @@ void usb3_init(Usb3CommandHandler handler, Usb3VendorHandler vendor, Usb3VendorC
 void usb3_interrupt(void);
 void usb3_link_interrupt(void);
 int usb3_configured(void);
+int usb3_link_trained(void);
 int usb3_link_up(void);
 int usb3_enumerated(void);
 int usb3_take_reset(void);

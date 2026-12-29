@@ -22,6 +22,7 @@ enum : uint32_t {
   kUserFieldMask = 0x03,
   kUserFieldRead = 0x01,
   kSupplySettleMs = 5,
+  kSupplyOffMs = 100,
   kSendPolls = 1000,
   kPinFpgaRequests = 1u << 18,
   kPinFpgaDataValid = 1u << 6,
@@ -140,6 +141,12 @@ void fpga_link_set_pb24(uint8_t level) {
     pb23_level = 0;
     R32_PB_CLR = kPinPb22 | kPinPb23 | kPinPb24;
   }
+}
+
+void fpga_link_reload_fpga(void) {
+  fpga_link_set_pb24(0);
+  delay_ms(kSupplyOffMs);
+  fpga_link_set_pb24(1);
 }
 
 static void set_user_field(uint32_t field) {

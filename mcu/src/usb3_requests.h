@@ -23,6 +23,7 @@ struct Usb3Descriptors {
   const uint8_t* device;
   const uint8_t* config;
   const uint8_t* bos;
+  const uint8_t* qualifier;
   const uint8_t* const* strings;
   uint8_t string_count;
 };

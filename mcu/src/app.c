@@ -11,6 +11,7 @@
 #include "delay.h"
 #include "flash.h"
 #include "fpga_link.h"
+#include "fpga_start.h"
 #include "fpga_steps.h"
 #include "interrupts.h"
 #include "little_endian.h"
@@ -20,8 +21,10 @@
 #include "system.h"
 #include "uart.h"
 #include "uptime.h"
-#include "usb3.h"
+#include "usb.h"
+#include "usb2_device.h"
 #include "usb3_descriptors.h"
+#include "usb_choice.h"
 
 enum : uint8_t {
   kTestModeBlackbox = 6,
@@ -40,6 +43,7 @@ enum : uint32_t {
   kBlackboxUsbDropBegin = 0x5D,
   kBlackboxUsbDropEnd = 0x5E,
   kBlackboxCaptureAbandoned = 0x5F,
+  kBlackboxUsbSwitch = 0x5C,
 };
 
 static uint8_t model_kept_at_start;
@@ -52,40 +56,6 @@ static void restart(void) {
   software_reset();
 }
 
-static void print_failed_command(const char* what, uint16_t reg, uint32_t value, int result) {
-  uart_write(what);
-  uart_write_hex(reg, 4);
-  uart_write(" ");
-  uart_write_hex(value, 8);
-  uart_write(" failed ");
-  uart_write_hex((uint32_t)-result, 2);
-  uart_write("\r\n");
-}
-
-static int fpga_read(uint16_t reg, uint32_t* word) {
-  struct FpgaLinkReply answer = {0, 0, 0, 0};
-  const int result = fpga_link_read(reg, &answer);
-  *word = answer.word;
-  if (result != kFpgaLinkOk) print_failed_command("fpga r ", reg, answer.word, result);
-  return result;
-}
-
-static int fpga_write(uint16_t reg, uint16_t value) {
-  const int result = fpga_link_write(reg, value);
-  if (result != kFpgaLinkOk) {
-    print_failed_command("fpga w ", reg, value, result);
-    blackbox_log(0x44, ((uint32_t)reg << 16) | value);
-  }
-  return result;
-}
-
-static int queued_read(uint16_t reg, uint16_t* value) {
-  struct FpgaLinkReply answer = {0, 0, 0, 0};
-  if (fpga_link_read(reg, &answer) != kFpgaLinkOk) return -1;
-  *value = (uint16_t)answer.word;
-  return 0;
-}
-
 static struct AppState state;
 
 static void start_failed(uint8_t fault) {
@@ -93,24 +63,25 @@ static void start_failed(uint8_t fault) {
   app_forget_threshold(&state);
 }
 
+static uint8_t usb_generation_in_use(void) { return (uint8_t)usb_generation(); }
+
 static struct FpgaQueue fpga_queue;
 static struct FpgaRunner fpga_runner;
-static const struct FpgaPort fpga_port = {fpga_write,      queued_read,    uptime_ms,
-                                          data_link_start, data_link_stop, start_failed};
 
 static struct AppHardware hardware = {
     .boot_selection = settings_boot_selection,
     .set_boot_selection = settings_store_boot_selection,
     .reset = restart,
     .model = 0,
-    .fpga_write = fpga_write,
-    .fpga_read = fpga_read,
+    .fpga_write = fpga_register_write,
+    .fpga_read = fpga_register_read,
     .fpga_queue = &fpga_queue,
     .stop_data = data_link_stop,
     .stream_state = data_link_stream_state,
     .fpga_runner = &fpga_runner,
     .fault_start = data_link_fault_start,
     .ask_resume = data_link_ask_resume,
+    .usb_generation = usb_generation_in_use,
 };
 static struct StallWatch stall_watch;
 static struct StallWatch give_way_watch;
@@ -189,6 +160,8 @@ static int vendor_command(uint8_t request, uint16_t value, uint16_t index) {
   return app_vendor_command(&hardware, request, value, index);
 }
 
+static const struct UsbHandlers usb_handlers = {.command = handle, .vendor = vendor, .vendor_command = vendor_command};
+
 static void wait_feeding_watchdog(uint32_t milliseconds, int (*done)(void)) {
   const uint32_t until = uptime_advance() + milliseconds;
   while ((int32_t)(uptime_advance() - until) < 0 && (done == NULL || !done())) watchdog_feed();
@@ -204,12 +177,43 @@ static void usb_drop_and_return(uint32_t milliseconds) {
   blackbox_log(kBlackboxUsbDropBegin, milliseconds);
   interrupts_off();
   const uint32_t began_ms = uptime_advance();
-  usb3_stop();
+  const enum UsbGeneration generation = usb_generation();
+  usb_switch_to(USB_GENERATION_NONE, &usb_handlers);
   while (uptime_advance() - began_ms < milliseconds) watchdog_feed();
-  usb3_init(handle, vendor, vendor_command);
+  usb_switch_to(generation, &usb_handlers);
   blackbox_log(kBlackboxUsbDropEnd, uptime_advance() - began_ms);
   interrupts_on();
   uart_write("app: USB back\r\n");
+}
+
+static void choose_usb(struct UsbChoice* choice, uint32_t now_ms) {
+  const int on_usb2 = usb_generation() == USB_GENERATION_2;
+  const struct UsbSeen seen = {
+      .usb3_trained = !on_usb2 && usb3_link_trained(),
+      .usb3_addressed = !on_usb2 && usb3_link_up(),
+      .usb2_host = on_usb2 && usb2_device_host_seen(),
+  };
+  const enum UsbChoiceStep step = usb_choice_next(choice, &seen, now_ms);
+  if (step == USB_CHOICE_STAY) return;
+  const enum UsbGeneration next = step == USB_CHOICE_GO_USB2 ? USB_GENERATION_2 : USB_GENERATION_3;
+  uart_write(next == USB_GENERATION_2 ? "app: no USB 3 link, going to USB 2\r\n" : "app: USB 2 host seen, trying USB 3\r\n");
+  blackbox_log(kBlackboxUsbSwitch, next);
+  interrupts_off();
+  usb_switch_to(next, &usb_handlers);
+  interrupts_on();
+}
+
+static void watch_usb3_turns(void) {
+  if (stall_watch_due(&give_way_watch, GIVE_WAY_TICKS, usb3_turn_blocks_others(), usb3_turns(), clock_now_ticks())) {
+    usb3_turn_give_way();
+  }
+  if (stall_watch_due(&control_watch, STALL_WATCH_TICKS, usb3_control_unfinished(), usb3_turns(), clock_now_ticks())) {
+    usb3_control_nudge();
+  }
+  if (stall_watch_due(&stall_watch, STALL_WATCH_TICKS, data_link_streaming() && usb3_sample_armed(),
+                      data_link_transfers(), clock_now_ticks())) {
+    usb3_sample_nudge();
+  }
 }
 
 static uint8_t read_model(void) {
@@ -236,27 +240,20 @@ int main(void) {
   uart_write("\r\n");
   blackbox_log(0x5B, reset_cause());
   clock_init();
-  fpga_link_init();
-  fpga_queue_startup(&fpga_queue, fpga_design_for_model(hardware.model));
-  for (bool fpga_read_may_block_usb3 = true; fpga_read_may_block_usb3; fpga_read_may_block_usb3 = fpga_runner.waiting) {
-    uptime_advance();
-    fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
-    watchdog_feed();
-  }
-  usb3_init(handle, vendor, vendor_command);
-  const uint32_t usb3_started_ms = uptime_advance();
+  const struct FpgaPort fpga_port = fpga_port_to_hardware(start_failed);
+  fpga_start_before_usb(&fpga_runner, &fpga_queue, &fpga_port, fpga_design_for_model(hardware.model));
+  usb_switch_to(USB_GENERATION_3, &usb_handlers);
+  struct UsbChoice usb_choice;
+  usb_choice_start(&usb_choice, uptime_advance());
   interrupts_on();
   uint8_t reported = 0;
+  uint32_t served_ms = uptime_advance();
   for (;;) {
     const uint32_t now_ms = uptime_advance();
-    if (app_usb3_should_retry(&state, now_ms - usb3_started_ms, usb3_link_up())) {
-      uart_write("app: no USB 3 link, trying again\r\n");
-      blackbox_log(0x5C, now_ms);
-      interrupts_off();
-      usb3_stop();
-      usb3_init(handle, vendor, vendor_command);
-      interrupts_on();
-    }
+    // WHY: Each round holds interrupts off, and USB 2 loses throughput while a sent packet waits for its interrupt.
+    if (usb_generation() == USB_GENERATION_2 && now_ms == served_ms) continue;
+    served_ms = now_ms;
+    choose_usb(&usb_choice, now_ms);
     interrupts_off();
     struct AppUsbDrop asked;
     if (app_take_usb_drop(&state, &asked)) {
@@ -271,7 +268,7 @@ int main(void) {
       continue;
     }
     interrupts_off();
-    if (usb3_take_reset()) data_link_hold();
+    if (usb_take_reset()) data_link_hold();
     fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
     data_link_poll(now_ms);
     if (data_link_abandoned(now_ms)) {
@@ -281,22 +278,11 @@ int main(void) {
     struct DataBlocks resumed;
     if (data_link_take_resume(&resumed)) {
       uint8_t reply[APP_REPLY_BYTES];
-      usb3_command_reply(reply, app_resume_reply(&resumed, reply));
+      usb_command_reply(reply, app_resume_reply(&resumed, reply));
     }
-    if (stall_watch_due(&give_way_watch, GIVE_WAY_TICKS, usb3_turn_blocks_others(), usb3_turns(),
-                        clock_now_ticks())) {
-      usb3_turn_give_way();
-    }
-    if (stall_watch_due(&control_watch, STALL_WATCH_TICKS, usb3_control_unfinished(), usb3_turns(),
-                        clock_now_ticks())) {
-      usb3_control_nudge();
-    }
-    if (stall_watch_due(&stall_watch, STALL_WATCH_TICKS, data_link_streaming() && usb3_sample_armed(),
-                        data_link_transfers(), clock_now_ticks())) {
-      usb3_sample_nudge();
-    }
+    if (usb_generation() == USB_GENERATION_3) watch_usb3_turns();
     interrupts_on();
-    if (app_watchdog_should_feed(&state, now_ms, usb3_enumerated())) {
+    if (app_watchdog_should_feed(&state, now_ms, usb_enumerated())) {
       watchdog_feed();
     } else if (!reported) {
       uart_write("app: watchdog no longer fed\r\n");

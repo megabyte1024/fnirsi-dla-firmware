@@ -40,6 +40,7 @@
 #define FRAME_EXIT 0x18u
 #define FRAME_THRESHOLD 0x19u
 #define DEVICE_DATA_BYTES 19u
+#define DEVICE_DATA_USB_GENERATION 7u
 #define DEVICE_DATA_NAME 13u
 
 static uint16_t device_data(const struct AppHardware* hardware, uint8_t* reply) {
@@ -48,6 +49,7 @@ static uint16_t device_data(const struct AppHardware* hardware, uint8_t* reply) 
   uint16_t i;
   if (hardware->model != MODEL_DL16 && hardware->model != MODEL_DL32) return APP_REPLY_BYTES;
   for (i = 0; i < DEVICE_DATA_BYTES; ++i) reply[i] = kTemplate[i];
+  reply[DEVICE_DATA_USB_GENERATION] = hardware->usb_generation();
   if (hardware->model == MODEL_DL32) {
     reply[DEVICE_DATA_NAME + 2] = '3';
     reply[DEVICE_DATA_NAME + 3] = '2';
@@ -299,11 +301,4 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
 int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb_enumerated) {
   if (usb_enumerated) state->usb_was_enumerated = 1;
   return state->usb_was_enumerated || uptime_ms < APP_WATCHDOG_GRACE_MS;
-}
-
-int app_usb3_should_retry(struct AppState* state, uint32_t usb3_started_for_ms, int usb3_link_up) {
-  if (usb3_link_up) state->usb3_link_was_up = 1;
-  if (state->usb3_link_was_up || usb3_started_for_ms / APP_USB3_WAIT_MS <= state->usb3_tries) return 0;
-  state->usb3_tries = usb3_started_for_ms / APP_USB3_WAIT_MS;
-  return 1;
 }

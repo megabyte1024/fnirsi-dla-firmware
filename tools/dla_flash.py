@@ -310,7 +310,8 @@ def waits_in_own_bootloader(reply):
 def installer_failure(why):
     return FlashError(f"bootloader installer did not finish: {why}. If status light flashes red and blue, installer "
                       "failed: unplug analyzer and plug it in again. If it answers then, run 'status' and try again. If "
-                      "nothing answers, install bootloader with case open (README, section 'Optional: bootloader').")
+                      "nothing answers, install bootloader with case open (README, section 'Optional: project bootloader "
+                      "with case open').")
 
 
 def start_written_image(dla, installer, starting_text):

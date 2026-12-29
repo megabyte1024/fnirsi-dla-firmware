@@ -25,6 +25,7 @@ enum {
   kDescriptorDevice = 1u,
   kDescriptorConfig = 2u,
   kDescriptorString = 3u,
+  kDescriptorQualifier = 6u,
   kDescriptorBos = 15u,
   kDeviceDescriptorBytes = 18u,
   kFeatureEndpointHalt = 0u,
@@ -73,6 +74,9 @@ static struct Usb3Answer descriptor(const struct Usb3Setup* setup, const struct 
   if (type == kDescriptorDevice) return data(descriptors->device, kDeviceDescriptorBytes, setup->length);
   if (type == kDescriptorConfig) return data(descriptors->config, total_length(descriptors->config), setup->length);
   if (type == kDescriptorBos) return data(descriptors->bos, total_length(descriptors->bos), setup->length);
+  if (type == kDescriptorQualifier && descriptors->qualifier != 0) {
+    return data(descriptors->qualifier, descriptors->qualifier[0], setup->length);
+  }
   if (type != kDescriptorString) return stall();
   if (index >= descriptors->string_count) return data(kEmptyString, sizeof kEmptyString, setup->length);
   return data(descriptors->strings[index], descriptors->strings[index][0], setup->length);
