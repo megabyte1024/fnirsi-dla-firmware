@@ -56,7 +56,8 @@ program has never been tried with this firmware.
 ## Limits
 
 - Streaming only. The buffered mode is not supported.
-- To change between USB 3 and USB 2, unplug the analyzer and plug it in again.
+- The analyzer works over USB 3 on a USB 3 port with a USB 3 cable, otherwise over USB 2. If it is on USB 2 although
+  port and cable support USB 3, unplug it and plug it in again.
 - Sample streaming over USB 2 has been tested on Linux and on Windows.
 - PWM signal generator outputs: high and low parts of 25 ns or more are accurate to about 1 ns. Shorter ones come out
   shorter than set, and a single 5 ns pulse does not appear. Square waves with 50 % duty are accurate up to 100 MHz.
