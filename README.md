@@ -223,6 +223,31 @@ Each build makes one file to install (see "Project firmware"):
 
 ## Install
 
+### In one step, case closed: `dla_install_bootloader.py`
+
+For an analyzer with FNIRSI firmware. Script `tools/dla_install_bootloader.py` downloads the files it needs, checks them,
+and installs project bootloader and the latest project firmware. Nothing has to be compiled, and the script works
+without the rest of this repository.
+
+1. Read "Before you start". **This way has not been tried yet on an analyzer with FNIRSI bootloader.** If it fails, the
+   repair needs the case open.
+2. Give your computer access to the analyzer (see "Windows drivers" or "Linux permissions") and close bitoscope and FNIRSI
+   PC program.
+3. Run, with `--model 32` for DLA-32 Plus:
+
+   ```
+   pip install pyusb libusb-package
+   python tools/dla_install_bootloader.py --model 16
+   ```
+
+4. At the end, unplug the analyzer and plug it in again.
+
+If the script stops, do what it says and run it again: it finds out what is on the analyzer and goes on from there. On an
+analyzer that has project bootloader already it installs only the latest firmware. `--prepare-only` downloads and checks
+the files without touching the analyzer.
+
+### Other ways
+
 bitoscope can install MCU firmware and FPGA firmware too: "Update firmware..." in its window, or
 `bitoscope_cli --flash-firmware FILE`. On Windows this works with WinUSB and with WCH's driver. The rest of this section is
 about the scripts of this repository, which can also install project bootloader with case open.
@@ -244,9 +269,15 @@ about the scripts of this repository, which can also install project bootloader 
 
 ### Windows drivers
 
-Script `dla_flash.py` needs the WinUSB driver, once for each of these devices:
+The scripts work with WinUSB and with WCH's driver ("USB CH372/CH375" in Device Manager, installed with FNIRSI PC software),
+and find out by themselves which one Windows uses. With one of them installed there is nothing to do. Close bitoscope and
+FNIRSI PC program first: only one program can use the analyzer.
 
-| When | Name in Device Manager | USB ID |
+If Windows has neither driver for the analyzer, install WinUSB: start [Zadig](https://zadig.akeo.ie/), choose Options > List
+All Devices, pick the device (check the USB ID), select WinUSB and press Install Driver (or Replace Driver). Windows takes
+the analyzer for another device in each of these states and may need the driver for each:
+
+| When | Name of the device | USB ID |
 |---|---|---|
 | project firmware running | DLA-16 Plus (open firmware) or DLA-32 Plus (open firmware) | 1A86 5537 |
 | FNIRSI firmware running | WCH USB3.0 DEVICE | 1A86 5537 |
@@ -254,17 +285,8 @@ Script `dla_flash.py` needs the WinUSB driver, once for each of these devices:
 | project bootloader running | reports no name: go by the USB ID | 1A86 5537 |
 | WCH's chip bootloader (SW4 bridged, bootloader install only) | USB CH372/CH375 | 4348 55E0 |
 
-To install WinUSB: start [Zadig](https://zadig.akeo.ie/), choose Options > List All Devices, pick the device (check
-the USB ID), select WinUSB and press Install Driver (or Replace Driver).
-
-If Device Manager shows the analyzer as "USB CH372/CH375", that is WCH's driver (installed with FNIRSI PC software).
-Replace it with WinUSB the same way, or, once WinUSB was installed, in Device Manager: Update driver > Browse my
-computer > Let me pick from a list, then the entry with the analyzer's name from the table above. Windows can switch the
-analyzer back to WCH's driver when firmware changes between FNIRSI firmware and project firmware; script `dla_flash.py`
-then says so.
-
-If WCH's chip bootloader disappears before Zadig has installed WinUSB, unplug, bridge SW4 and plug in again until the
-driver is installed. Then unplug and start "Optional: project bootloader with case open".
+WCH's chip bootloader always needs WinUSB. If it disappears before Zadig has installed the driver, unplug, bridge SW4 and
+plug in again until the driver is installed. Then unplug and start "Optional: project bootloader with case open".
 
 ### Linux permissions
 
@@ -439,7 +461,7 @@ files, for example FPGA firmware alone.
 If it stops before "Bootloader written and verified", start over: bridging SW4 always works.
 
 If it stops after that line, the bootloader is in place and only the firmware is missing. The analyzer then waits in
-its bootloader (on Windows it may first need WinUSB, see "Windows drivers"); continue with "Project firmware".
+its bootloader; continue with "Project firmware".
 
 ### Install project bootloader without opening the case
 
@@ -474,6 +496,8 @@ The installer may also replace FNIRSI bootloader with the case closed. **This ha
 fails, the analyzer can always be repaired by bridging SW4 with the case open (see "Optional: project bootloader with
 case open").
 
+Script `dla_install_bootloader.py` does all of this (see "In one step, case closed"). By hand:
+
 1. Pack the installer with FNIRSI FPGA firmware into combined firmware file (FNIRSI bootloader installs MCU firmware
    only together with FPGA firmware):
 
@@ -491,7 +515,7 @@ case open").
 
 3. If it works, the script ends with "Bootloader installed. Now install MCU firmware: ...". Unplug the analyzer and plug it
    in again.
-4. Install project firmware (on Windows project bootloader may first need WinUSB, see "Windows drivers"):
+4. Install project firmware:
 
    ```
    python tools/dla_flash.py mcu build/dla_firmware.bin
@@ -511,10 +535,10 @@ bootloader with the case open (see "Optional: project bootloader with case open"
   carry only USB 2.
 - Inputs read a constant high level after the analyzer was unplugged and plugged in again: update the MCU firmware to
   0.93 or newer. It appears on USB about 5 seconds after you plug it in.
-- "cannot open analyzer": on Windows the analyzer has no WinUSB driver (see "Windows drivers"); on Linux see
-  "Linux permissions".
-- "Windows switched analyzer to WCH's driver": the update worked; switch the driver back to WinUSB before the next
-  update (see "Windows drivers").
+- "cannot open analyzer": close bitoscope and FNIRSI PC program. If that does not help, see "Windows drivers" or "Linux
+  permissions".
+- "Analyzer is back on USB, but script cannot open it": the firmware was written. Close bitoscope and FNIRSI PC program
+  and run `status`.
 - "analyzer runs FNIRSI's bootloader" after `mcu` or `fpga`: nothing was written; use `full` (see
   "MCU firmware and FPGA firmware: `full`").
 - A firmware that does not start: the analyzer stays in its bootloader, and `mcu` installs it again.
@@ -524,7 +548,7 @@ bootloader with the case open (see "Optional: project bootloader with case open"
 
 - `mcu/`: MCU firmware, bootloader and bootloader installer (C for the CH569; built by the root `CMakeLists.txt`).
 - `fpga/`: FPGA design for the analyzer's Pango PGL22G (see `fpga/README.md`).
-- `tools/`: install scripts `dla_flash.py` and `dla_pack.py`.
+- `tools/`: install scripts `dla_install_bootloader.py`, `dla_flash.py` and `dla_pack.py`.
 - `cmake/`: toolchain file and build job limit.
 - `third_party/`: notice on third-party code (`third_party/README.md`) and its license texts (`third_party/licenses/`).
 

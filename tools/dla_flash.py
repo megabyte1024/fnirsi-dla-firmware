@@ -36,12 +36,17 @@ mcu, full and fpga: when USB drops during transfer, script waits up to 60 s for 
 then starts same image again from its start, at most 3 attempts per image. FNIRSI's bootloader: any
 failure starts whole transfer again from firmware, at most 8 attempts in all.
 
+On Windows analyzer works with WinUSB driver and with WCH's driver ("USB CH372/CH375" in Device Manager, installed
+with FNIRSI's program). Only 'bootloader' needs WinUSB, for WCH's chip bootloader.
+
 Needs Python 3.10 or later and: pip install pyusb libusb-package
 """
+import ctypes
 import importlib.util
 import os
 import struct
 import sys
+import threading
 import time
 import zlib
 
@@ -107,6 +112,17 @@ BOOTLOADER_LIMIT = 0x1000
 ERASE_UNIT = 0x800
 BOOTLOADER_ERASE_COUNT = 2
 
+WCH_DLL = "CH375DLL64.DLL" if struct.calcsize("P") == 8 else "CH375DLL.DLL"
+WCH_USB_ID = DLA_PID << 16 | DLA_VID
+WCH_DEVICE_SLOTS = 16
+WCH_DESCRIPTOR_BYTES = 1024
+WCH_TIMEOUT_ERRORS = (121, 995, 1460)
+WCH_MARGIN_S = 2
+WINDOWS_SYSTEM_FOLDER_ONLY = 0x800
+INVALID_HANDLE = ctypes.c_void_p(-1).value
+FIRMWARE_ENDPOINTS = [*range(0x01, 0x08), *range(0x81, 0x88)]
+BOOTLOADER_ENDPOINTS = [0x02, 0x81, 0x82]
+
 
 class FlashError(Exception):
     pass
@@ -161,6 +177,9 @@ def find(vid, pid):
 
 
 def access_advice(vid, pid):
+    if sys.platform == "win32" and (vid, pid) == (DLA_VID, DLA_PID):
+        return ("Close bitoscope and FNIRSI's program, then try again. If that does not help, see README, section "
+                "'Windows drivers'.")
     if sys.platform == "win32":
         return (f"Windows needs WinUSB driver for device {vid:04x}:{pid:04x}: see README, "
                 "section 'Windows drivers'.")
@@ -178,13 +197,157 @@ def claim(device, vid, pid):
         raise CannotOpen(f"cannot open analyzer ({error}). {access_advice(vid, pid)}") from error
 
 
-DRIVER_SWITCHED = ("Analyzer is back on USB, but Windows switched analyzer to WCH's driver, so script cannot ask which "
-                   "firmware runs. Before next update with this script, switch it back to WinUSB (README, section "
-                   "'Windows drivers').")
+DRIVER_SWITCHED = ("Analyzer is back on USB, but script cannot open it, so it cannot ask which firmware runs. Close bitoscope "
+                   "and FNIRSI's program, then run 'status'. If that does not help, see README, section 'Windows drivers'.")
 
 
 def driver_switched(error):
     return isinstance(error, CannotOpen) and sys.platform == "win32"
+
+
+def load_wch_dll():
+    if sys.platform != "win32":
+        return None
+    index, handle, flag, buffer = ctypes.c_ulong, ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p
+    length = ctypes.POINTER(ctypes.c_ulong)
+    functions = {
+        "CH375OpenDevice": (handle, [index]),
+        "CH375CloseDevice": (None, [index]),
+        "CH375GetUsbID": (ctypes.c_ulong, [index]),
+        "CH375GetConfigDescr": (flag, [index, buffer, length]),
+        "CH375SetExclusive": (flag, [index, ctypes.c_ulong]),
+        "CH375SetTimeoutEx": (flag, [index] + [ctypes.c_ulong] * 4),
+        "CH375ReadEndP": (flag, [index, ctypes.c_ulong, buffer, length]),
+        "CH375WriteEndP": (flag, [index, ctypes.c_ulong, buffer, length]),
+        "CH375AbortEndPRead": (flag, [index, ctypes.c_ulong]),
+        "CH375AbortEndPWrite": (flag, [index, ctypes.c_ulong]),
+    }
+    try:
+        dll = ctypes.WinDLL(WCH_DLL, use_last_error=True, winmode=WINDOWS_SYSTEM_FOLDER_ONLY)
+        for name, (result, arguments) in functions.items():
+            function = getattr(dll, name)
+            function.restype, function.argtypes = result, arguments
+    except (OSError, AttributeError):
+        return None
+    return dll
+
+
+def wch_last_error():
+    return ctypes.get_last_error()
+
+
+def bulk_endpoints(configuration):
+    endpoints, at = [], 0
+    while at + 2 <= len(configuration) and configuration[at] >= 2:
+        size, kind = configuration[at], configuration[at + 1]
+        if kind == 5 and at + 4 <= len(configuration) and configuration[at + 3] & 3 == 2:
+            endpoints.append(configuration[at + 2])
+        at += size
+    return sorted(endpoints)
+
+
+class WchDevice:
+    def __init__(self, dll, index):
+        self.dll = dll
+        self.index = index
+        self.timeout_ms = None
+        self.stuck = False
+
+    def is_analyzer(self):
+        if self.dll.CH375GetUsbID(self.index) != WCH_USB_ID:
+            return False
+        buffer, length = ctypes.create_string_buffer(WCH_DESCRIPTOR_BYTES), ctypes.c_ulong(WCH_DESCRIPTOR_BYTES)
+        if not self.dll.CH375GetConfigDescr(self.index, buffer, ctypes.byref(length)):
+            return False
+        return bulk_endpoints(buffer.raw[:length.value]) in (FIRMWARE_ENDPOINTS, BOOTLOADER_ENDPOINTS)
+
+    def claim(self):
+        return bool(self.dll.CH375SetExclusive(self.index, 1))
+
+    def close(self):
+        if not self.stuck:
+            self.dll.CH375CloseDevice(self.index)
+
+    def write(self, endpoint, packet, timeout_ms):
+        buffer = ctypes.create_string_buffer(bytes(packet), len(packet))
+        return self.transfer("CH375WriteEndP", "CH375AbortEndPWrite", endpoint, buffer, timeout_ms)
+
+    def read(self, endpoint, size, timeout_ms):
+        buffer = ctypes.create_string_buffer(size)
+        moved = self.transfer("CH375ReadEndP", "CH375AbortEndPRead", endpoint & 0x0F, buffer, timeout_ms)
+        if moved == 0:
+            raise usb.core.USBTimeoutError("no data")
+        return buffer.raw[:moved]
+
+    def clear_halt(self, endpoint):
+        raise usb.core.USBError("WCH's driver resets endpoints by itself")
+
+    def transfer(self, function, abort, number, buffer, timeout_ms):
+        if self.stuck:
+            raise usb.core.USBError("WCH's driver did not give request back")
+        if timeout_ms != self.timeout_ms:
+            if not self.dll.CH375SetTimeoutEx(self.index, *[timeout_ms] * 4):
+                raise usb.core.USBError("WCH's driver refused time limit")
+            self.timeout_ms = timeout_ms
+        length, ended = ctypes.c_ulong(len(buffer)), []
+
+        def call():
+            done = getattr(self.dll, function)(self.index, number, buffer, ctypes.byref(length))
+            ended.append(0 if done else wch_last_error())
+
+        # WHY: Transfer runs in its own thread: WCH's driver can keep a request past its time limit for good.
+        worker = threading.Thread(target=call, daemon=True)
+        worker.start()
+        worker.join(timeout_ms / 1000 + WCH_MARGIN_S)
+        if worker.is_alive():
+            getattr(self.dll, abort)(self.index, number)
+            worker.join(WCH_MARGIN_S)
+        if not ended:
+            self.stuck = True
+            raise usb.core.USBError("WCH's driver did not give request back")
+        if ended[0] in WCH_TIMEOUT_ERRORS:
+            raise usb.core.USBTimeoutError("timed out")
+        if ended[0] != 0:
+            raise usb.core.USBError(f"Windows error {ended[0]}")
+        return length.value
+
+
+def open_on_wch_driver():
+    dll = load_wch_dll()
+    if dll is None:
+        return None
+    found = []
+    for index in range(WCH_DEVICE_SLOTS):
+        if dll.CH375OpenDevice(index) in (None, INVALID_HANDLE):
+            continue
+        device = WchDevice(dll, index)
+        if device.is_analyzer():
+            found.append(device)
+        else:
+            device.close()
+    if len(found) == 1 and found[0].claim():
+        return found[0]
+    for device in found:
+        device.close()
+    if len(found) > 1:
+        raise FlashError(f"several analyzers connected ({len(found)}): unplug all but one, then try again.")
+    if found:
+        raise CannotOpen(f"cannot open analyzer (other program uses it). {access_advice(DLA_VID, DLA_PID)}")
+    return None
+
+
+def open_analyzer_device():
+    device, refusal = find(DLA_VID, DLA_PID), None
+    if device is not None:
+        try:
+            claim(device, DLA_VID, DLA_PID)
+            return device
+        except CannotOpen as error:
+            refusal = error
+    device = open_on_wch_driver()
+    if device is None and refusal is not None:
+        raise refusal
+    return device
 
 
 class Dla:
@@ -195,20 +358,22 @@ class Dla:
     def open(self, wait_s=OPEN_WAIT_S):
         deadline = time.monotonic() + wait_s
         while True:
-            device = find(DLA_VID, DLA_PID)
-            if device is not None:
-                try:
-                    claim(device, DLA_VID, DLA_PID)
+            try:
+                device = open_analyzer_device()
+                if device is not None:
                     break
-                except CannotOpen:
-                    if time.monotonic() >= deadline:
-                        raise
-            elif time.monotonic() >= deadline:
+            except CannotOpen:
+                if time.monotonic() >= deadline:
+                    raise
+            if time.monotonic() >= deadline:
                 raise FlashError(f"no DLA-16 or DLA-32 found on USB ({DLA_VID:04x}:{DLA_PID:04x}). Is it plugged in?")
             time.sleep(0.2)
         self.device = device
 
     def close(self):
+        if isinstance(self.device, WchDevice):
+            self.device.close()
+            self.device = None
         if self.device is not None:
             try:
                 usb.util.release_interface(self.device, 0)
