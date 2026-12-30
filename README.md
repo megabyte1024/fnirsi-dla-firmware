@@ -84,8 +84,8 @@ Files that script `dla_flash.py` writes through each bootloader:
 | File | FNIRSI bootloader | Project bootloader |
 |---|---|---|
 | FNIRSI firmware file (`DLA32_V1.1_26052116.bin`, for DLA-32 Plus `DLA32_V1.1_26052132.bin`) | works | works |
-| Combined firmware file: project MCU firmware and project FPGA firmware (from a release) | **never tested**; if it fails, repair needs case open (see "Optional: project bootloader with case open") | works |
-| Project MCU firmware alone (`build/dla_firmware.bin`) | refused: FNIRSI bootloader installs MCU firmware only when FPGA firmware comes with it | works |
+| Combined firmware file: project MCU firmware and project FPGA firmware (from a release) | refused: FNIRSI bootloader does not install project firmware | works |
+| Project MCU firmware alone (`build/dla_firmware.bin`) | refused | works |
 | FNIRSI MCU firmware alone (separate file, taken out of FNIRSI firmware file with script `dla_pack.py`) | refused | works |
 | FPGA firmware alone | refused | works |
 | FNIRSI firmware file or project FPGA firmware of the other model | refused | refused by `full` and `fpga`; `mcu` takes only MCU firmware, which is the same for both models |
@@ -104,18 +104,18 @@ bootloader is available for tests now.
   DLA-32 Plus that ran this firmware got it through another bootloader. If you try them, be ready to install
   project bootloader with case open (see "Optional: project bootloader with case open").
 - Download FNIRSI firmware file for your model (for example `DLA32_V1.1_26052116.bin` for the DLA-16 Plus) from FNIRSI
-  download page. It is needed to restore FNIRSI firmware and to install project firmware through FNIRSI bootloader. FNIRSI names the
-  files of both models `DLA32_...`: the one for the DLA-16 Plus ends with `16`, the one for the DLA-32 Plus with `32`.
-- **Installing project bootloader is optional.** It replaces FNIRSI bootloader for good. FNIRSI bootloader cannot be
-  read out of the chip first, so there is no way back to it. FNIRSI firmware can always be installed again (see "Back
-  to FNIRSI firmware"). Ways to install project bootloader:
+  download page. It is needed to restore FNIRSI firmware. FNIRSI names the files of both models `DLA32_...`: the one for
+  the DLA-16 Plus ends with `16`, the one for the DLA-32 Plus with `32`.
+- **Project firmware needs project bootloader.** It replaces FNIRSI bootloader for good. FNIRSI bootloader cannot be read
+  out of the chip first, so there is no way back to it. FNIRSI firmware can always be installed again (see "Back to
+  FNIRSI firmware"). Ways to install project bootloader:
   - in place of FNIRSI bootloader, case open, by bridging SW4 (see "Optional: project bootloader with case open");
   - in place of FNIRSI bootloader, case closed, with the bootloader installer: **never tried** (see "With FNIRSI
     bootloader: never tried");
   - in place of an older project bootloader, case closed, with the bootloader installer (see "Install project
     bootloader without opening the case").
-- Project firmware installed through FNIRSI bootloader has **never been tested** on an analyzer. If you try it, be ready
-  to install project bootloader with case open (see "Optional: project bootloader with case open").
+- Project firmware cannot be installed through FNIRSI bootloader. Script `dla_flash.py` and bitoscope refuse it there
+  before anything is written.
 - Opening the case may void your warranty. Disconnect probes and signals, and touch something grounded before you
   touch the board.
 
@@ -305,8 +305,8 @@ MCU firmware takes about 15 seconds, a file with both parts about half a minute.
 plug it in again: the FPGA loads its firmware only at power-up.
 
 With FNIRSI bootloader, install project bootloader first, best with the case open (see "Optional: project bootloader with
-case open"); the way with the case closed has never been tried. FNIRSI bootloader installs MCU firmware only together with
-FPGA firmware, and project firmware has never been tried through it.
+case open"); the way with the case closed has never been tried. The script refuses project firmware while the analyzer
+has FNIRSI bootloader, and writes nothing.
 
 ### Back to FNIRSI firmware
 
@@ -343,7 +343,8 @@ MCU firmware, then FPGA firmware.
   while it writes it (the bootloader of release 0.89 does not). If the analyzer holds the FPGA firmware already,
   only MCU firmware is written; `--rewrite` writes FPGA firmware anyway.
 - With FNIRSI bootloader, both parts are written in one go. FPGA firmware cannot be read back there, so the script
-  cannot check it.
+  cannot check it. A file with project MCU firmware, project FPGA firmware or the bootloader installer is refused there
+  unless you add `--force` (see "With FNIRSI bootloader: never tried").
 - With an older build of project bootloader, the script says so and writes nothing.
 - FPGA firmware of FNIRSI firmware file for this model and project FPGA firmware for this model (built by
   `fpga/build.py`, which marks it) are written without questions; those of the other model are always refused. Any other
@@ -364,7 +365,8 @@ python tools/dla_flash.py fpga DLA32_V1.1_26052116.bin
 `fpga` writes FPGA firmware only; MCU firmware on the analyzer stays as it is. Its file is FNIRSI firmware file, combined
 firmware file, or a file with FPGA firmware alone.
 
-- Only with project bootloader. With FNIRSI bootloader the script says so and writes nothing; use `full` there.
+- Only with project bootloader. With FNIRSI bootloader the script says so and writes nothing; use `full` with FNIRSI
+  firmware file there.
 - The script checks FPGA firmware after writing it. If the analyzer holds it already, nothing is written; `--rewrite`
   writes it anyway.
 - With an older build of project bootloader, the script says so and writes nothing.
@@ -481,10 +483,10 @@ case open").
 
    For DLA-32 Plus use its file, `DLA32_V1.1_26052132.bin`, and add `--model 32`.
 
-2. Install it:
+2. Install it. Without `--force` the script refuses the file on FNIRSI bootloader:
 
    ```
-   python tools/dla_flash.py full installer_combined.bin
+   python tools/dla_flash.py full installer_combined.bin --force
    ```
 
 3. If it works, the script ends with "Bootloader installed. Now install MCU firmware: ...". Unplug the analyzer and plug it

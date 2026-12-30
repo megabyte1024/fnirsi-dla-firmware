@@ -11,20 +11,23 @@ status       show what runs on analyzer: firmware version and whose firmware it 
 mcu          install MCU firmware from FILE over USB through project bootloader (case stays closed). FILE:
              project firmware, or FNIRSI's firmware file (for example DLA32_V1.1_26052116.bin) to put
              FNIRSI's MCU firmware back; its FPGA part is not sent, FPGA image on analyzer stays as it is.
-             FNIRSI's bootloader installs MCU firmware only together with FPGA image: there, use 'full'.
+             FNIRSI's bootloader installs MCU firmware only together with FPGA image: there, use 'full'
+             with FNIRSI's firmware file.
              Bootloader installer (build/dla_installer.bin): writes project bootloader with case closed;
              script then says to install MCU firmware and ends without error.
 bootloader   once, with case open: write project bootloader through WCH's chip bootloader (SW4 bridged
              while USB cable is plugged in), then install firmware. Replaces FNIRSI's bootloader for good.
-full         install MCU part, then FPGA part, of firmware file. FILE: FNIRSI's firmware file or one
-             made by dla_pack.py. Project bootloader: parts one
-             after another, FPGA part verified. FNIRSI's bootloader: both parts in one transfer, firmware started
-             first each time; FPGA image cannot be read back there, so it is not verified. At end unplug
-             analyzer and plug it in once: FPGA image loads only at power-up.
+full         install MCU part, then FPGA part, of firmware file. FILE: FNIRSI's firmware file or one made by
+             dla_pack.py. Project bootloader: parts one after another, FPGA part verified. FNIRSI's bootloader:
+             both parts in one transfer, firmware started first each time; FPGA image cannot be read back there,
+             so it is not verified. File with project firmware, project FPGA image or bootloader installer is
+             refused there: install project bootloader first. At end unplug analyzer and plug it in once: FPGA
+             image loads only at power-up.
 fpga         same for FPGA part only, through project bootloader. FILE: firmware file (its FPGA part is taken)
              or raw FPGA image.
---force      write FPGA image that is not known, or onto flash chip with other id. FPGA image of
-             other model is always refused.
+--force      write FPGA image that is not known, or onto flash chip with other id. With 'full' also: send
+             project file through FNIRSI's bootloader, which is not known to work; if analyzer then does not
+             start, repair needs case open. FPGA image of other model is always refused.
 --rewrite    write FPGA image even if analyzer holds it already (FNIRSI's bootloader always writes it).
 --dla32      analyzer is DLA-32. Firmware says which model it is, bootloaders do not: script then
              assumes DLA-16 and refuses FPGA image for DLA-32. Needed to repeat interrupted write on DLA-32.
@@ -454,7 +457,9 @@ def install_firmware(path, dla=None):
             if application_running(reply) or reply[3] != 0x62:
                 raise FlashError(f"analyzer did not stay in its bootloader (answer {reply[:9].hex(' ')})")
         if fnirsi_bootloader(reply):
-            leave_foreign_bootloader(dla, FlashError(FNIRSI_NEEDS_FPGA_IMAGE))
+            project_image = holds_project_image(image, b"")
+            leave_foreign_bootloader(dla, FlashError(FNIRSI_REFUSES_PROJECT_IMAGE if project_image
+                                                     else FNIRSI_NEEDS_FPGA_IMAGE))
         time.sleep(PHASE_PAUSE_S)
         send_mcu_image(dla, wire_name, image, "mcu")
         time.sleep(PHASE_PAUSE_S)
@@ -867,6 +872,13 @@ FNIRSI_NEEDS_FPGA_IMAGE = ("analyzer runs FNIRSI's bootloader, which keeps new f
                            "file with 'full'; nothing written")
 FNIRSI_NEEDS_FIRMWARE = ("analyzer runs FNIRSI's bootloader, which takes FPGA image only together with firmware: "
                          "install firmware file that holds both parts with 'full'; nothing written")
+FNIRSI_REFUSES_PROJECT_IMAGE = ("analyzer runs FNIRSI's bootloader, which does not install project firmware: install "
+                                "project bootloader first, with case open (README, section 'Optional: project "
+                                "bootloader with case open'); nothing written")
+
+
+def holds_project_image(mcu_image, fpga_image):
+    return OWN_MARK in mcu_image or any(mark in fpga_image for mark in pack_module().FPGA_IMAGE_MARKS)
 
 
 class FnirsiRestart(FlashError):
@@ -960,9 +972,15 @@ def fnirsi_failure(dla, progress, why, command):
     return FlashError(f"{head} Analyzer does not answer: unplug it, plug it in again and run '{command}' again.")
 
 
-def update_through_fnirsi_bootloader(dla, mcu, fpga, command, entered_from_firmware):
-    if mcu is None or fpga is None:
+def update_through_fnirsi_bootloader(dla, mcu, fpga, force, command, entered_from_firmware):
+    only_one_part = mcu is None or fpga is None
+    project_image = holds_project_image(b"" if mcu is None else mcu[0], b"" if fpga is None else fpga[0])
+    if project_image and (only_one_part or not force):
+        leave_foreign_bootloader(dla, FlashError(FNIRSI_REFUSES_PROJECT_IMAGE))
+    if only_one_part:
         leave_foreign_bootloader(dla, FlashError(FNIRSI_NEEDS_FIRMWARE))
+    if force:
+        command += " --force"
     print(f"FNIRSI's bootloader: writing MCU part and FPGA part in one transfer, at most {FNIRSI_ATTEMPTS} attempts.")
     progress = FnirsiProgress()
     in_bootloader = entered_from_firmware
@@ -1030,14 +1048,14 @@ def update_through_bootloader(dla, mcu, fpga, force, rewrite, dla32, command, pa
     if had_firmware:
         reply = enter_bootloader(dla)
         if fnirsi_bootloader(reply):
-            update_through_fnirsi_bootloader(dla, mcu, fpga, command, entered_from_firmware=True)
+            update_through_fnirsi_bootloader(dla, mcu, fpga, force, command, entered_from_firmware=True)
             return
         try:
             require_own_bootloader(reply)
         except FlashError as error:
             leave_foreign_bootloader(dla, error)
     elif fnirsi_bootloader(reply):
-        update_through_fnirsi_bootloader(dla, mcu, fpga, command, entered_from_firmware=False)
+        update_through_fnirsi_bootloader(dla, mcu, fpga, force, command, entered_from_firmware=False)
         return
     else:
         require_own_bootloader(reply)
