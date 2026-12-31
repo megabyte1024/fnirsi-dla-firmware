@@ -12,7 +12,7 @@ struct FpgaRunner;
 struct DataBlocks;
 
 #define APP_VERSION_MAJOR 0u
-#define APP_VERSION_MINOR 93u
+#define APP_VERSION_MINOR 94u
 #define APP_REPLY_BYTES 64u
 #define APP_VENDOR_REPLY_BYTES 24u
 #define APP_OWN_MARK "megabyte"
@@ -27,6 +27,7 @@ struct DataBlocks;
 #define APP_CMD_RESUME 0xA8u
 #define APP_USB_DROP_MAX_MS 5000u
 #define APP_FPGA_BAD_LENGTH 0xFFu
+#define APP_FPGA_STREAMING 0xFEu
 #define APP_WATCHDOG_GRACE_MS 10000u
 
 struct AppStreamState {
@@ -48,6 +49,7 @@ struct AppHardware {
   void (*fault_start)(uint8_t fault);
   uint8_t (*ask_resume)(uint32_t block);
   uint8_t (*usb_generation)(void);
+  int (*streaming)(void);
 };
 
 struct AppUsbDrop {

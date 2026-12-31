@@ -82,6 +82,7 @@ static struct AppHardware hardware = {
     .fault_start = data_link_fault_start,
     .ask_resume = data_link_ask_resume,
     .usb_generation = usb_generation_in_use,
+    .streaming = data_link_streaming,
 };
 static struct StallWatch stall_watch;
 static struct StallWatch give_way_watch;

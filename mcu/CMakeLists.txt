@@ -15,7 +15,7 @@ endfunction()
 
 add_firmware_image(dla_boot ${CMAKE_CURRENT_SOURCE_DIR}/link/dla_boot.ld
                    src/start.S src/boot.c src/boot_protocol.c src/usb2.c src/system.c src/flash.c src/settings.c
-                   src/spi_flash.c src/delay.c)
+                   src/spi_flash.c src/delay.c src/model.c)
 target_compile_options(dla_boot PRIVATE -flto -msave-restore)
 target_link_options(dla_boot PRIVATE -flto -msave-restore)
 

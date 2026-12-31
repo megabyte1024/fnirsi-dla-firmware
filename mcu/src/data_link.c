@@ -26,6 +26,8 @@
 #define RX_SEQUENCE_MASK 0x0Fu
 #define REG_REWIND_LOW 0xC7u
 #define REG_REWIND_HIGH 0xC8u
+#define REG_STREAM_STATE 0xF5u
+#define STREAM_STATE_NO_ACKNOWLEDGE 0x02u
 #define BLACKBOX_REWIND 0x68u
 #define BLACKBOX_TWO_BLOCKS 0x69u
 
@@ -56,6 +58,8 @@ static uint32_t last_take_ticks;
 static uint8_t resume_phase;
 static uint32_t resume_since_ms;
 static struct DataBlocks resume_answer;
+static uint32_t quiet_since_ms;
+static uint32_t blocks_when_quiet;
 
 uint8_t* data_link_ring(void) { return ring; }
 
@@ -171,6 +175,8 @@ void data_link_start(uint16_t kept_blocks) {
   last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
   started_ms = uptime_ms();
   last_data_ms = started_ms;
+  quiet_since_ms = started_ms;
+  blocks_when_quiet = 0;
   transfers_seen = 0;
   blocks = 0;
   status_errors = 0;
@@ -398,6 +404,25 @@ void data_link_stream_state(struct AppStreamState* state) {
 
 uint32_t data_link_transfers(void) { return transfers; }
 
+static uint8_t reason_fpga_is_quiet(void) {
+  struct FpgaLinkReply reply;
+  if (fpga_link_read(REG_STREAM_STATE, &reply) != kFpgaLinkOk) return DATA_FAULT_FPGA_SILENT;
+  return (reply.word & STREAM_STATE_NO_ACKNOWLEDGE) != 0 ? DATA_FAULT_ACKNOWLEDGE_LOST : DATA_FAULT_FPGA_SILENT;
+}
+
+static void end_capture_of_quiet_fpga(uint32_t now_ms) {
+  const int block_due = capture_running() && !path.held && resume_phase == kResumeNone && blocks_outstanding() != 0u;
+  if (!block_due || blocks != blocks_when_quiet) {
+    blocks_when_quiet = blocks;
+    quiet_since_ms = now_ms;
+    return;
+  }
+  if (now_ms - quiet_since_ms < DATA_FPGA_QUIET_MS) return;
+  // WHY: The read takes the place of a block in the MCU's receive buffers, so the capture has to end in any case.
+  data_path_fault(&path, reason_fpga_is_quiet());
+  advance();
+}
+
 void data_link_poll(uint32_t now_ms) {
   if (resume_phase == kResumeAsked) {
     begin_resume(now_ms);
@@ -405,6 +430,7 @@ void data_link_poll(uint32_t now_ms) {
     answer_with_first_block(now_ms);
   }
   if (!running) return;
+  end_capture_of_quiet_fpga(now_ms);
   if (transfers != transfers_seen) {
     transfers_seen = transfers;
     last_data_ms = now_ms;

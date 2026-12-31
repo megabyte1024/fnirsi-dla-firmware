@@ -374,8 +374,9 @@ MCU firmware, then FPGA firmware.
 - With an older build of project bootloader, the script says so and writes nothing.
 - FPGA firmware of FNIRSI firmware file for this model and project FPGA firmware for this model (built by
   `fpga/build.py`, which marks it) are written without questions; those of the other model are always refused. Any other
-  FPGA firmware is refused unless you add `--force`. The script asks running firmware for the model. A bootloader does
-  not know it: the script then assumes a DLA-16 Plus, says so, and refuses FPGA firmware for DLA-32 Plus. Add `--dla32`
+  FPGA firmware is refused unless you add `--force`. The script asks running firmware for the model; the newest
+  project bootloader knows it too. Older ones and FNIRSI bootloader do not know it:
+  the script then assumes a DLA-16 Plus, says so, and refuses FPGA firmware for DLA-32 Plus. Add `--dla32`
   when a DLA-32 Plus waits in its bootloader, for example to repeat an interrupted write.
 - At the end, unplug the analyzer and plug it in again: the FPGA loads its firmware only at power-up.
 - If the transfer stops half way, the script says that FPGA firmware is incomplete. Do not unplug the analyzer then: it
@@ -398,8 +399,9 @@ firmware file, or a file with FPGA firmware alone.
 - With an older build of project bootloader, the script says so and writes nothing.
 - FPGA firmware of FNIRSI firmware file for this model and project FPGA firmware for this model (built by
   `fpga/build.py`, which marks it) are written without questions; those of the other model are always refused. Any other
-  FPGA firmware is refused unless you add `--force`. The script asks running firmware for the model. A bootloader does
-  not know it: the script then assumes a DLA-16 Plus, says so, and refuses FPGA firmware for DLA-32 Plus. Add `--dla32`
+  FPGA firmware is refused unless you add `--force`. The script asks running firmware for the model; the newest
+  project bootloader knows it too. Older ones and FNIRSI bootloader do not know it:
+  the script then assumes a DLA-16 Plus, says so, and refuses FPGA firmware for DLA-32 Plus. Add `--dla32`
   when a DLA-32 Plus waits in its bootloader, for example to repeat an interrupted write.
 - At the end, unplug the analyzer and plug it in again: the FPGA loads its firmware only at power-up.
 - If the transfer stops half way, the script says that FPGA firmware is incomplete. Do not unplug the analyzer then: it
@@ -493,9 +495,10 @@ firmware by itself 10 seconds after the computer has found the analyzer.
    python tools/dla_flash.py mcu build/dla_firmware.bin
    ```
 
-If the status light alternates red and blue, the installer failed. The script then ends with an error and exit code 1
-because the analyzer does not come back on USB. Unplug the analyzer and plug it in again; if it answers, run the
-installer again. If it does not answer, install the bootloader as in "Optional: project bootloader with case open".
+If the status light alternates red and blue, writing the bootloader failed. The script then ends with an error and exit
+code 1 because the analyzer does not come back on USB. The installer goes on trying: leave the analyzer plugged in for
+some minutes and run `python tools/dla_flash.py status`. If the light still alternates then, unplug the analyzer and plug
+it in again; if it answers, run the installer again. If it does not answer, install the bootloader as in "Optional: project bootloader with case open".
 
 #### With FNIRSI bootloader: never tried
 

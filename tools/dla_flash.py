@@ -30,8 +30,9 @@ fpga         same for FPGA part only, through project bootloader. FILE: firmware
              project file through FNIRSI's bootloader, which is not known to work; if analyzer then does not
              start, repair needs case open. FPGA image of other model is always refused.
 --rewrite    write FPGA image even if analyzer holds it already (FNIRSI's bootloader always writes it).
---dla32      analyzer is DLA-32. Firmware says which model it is, bootloaders do not: script then
-             assumes DLA-16 and refuses FPGA image for DLA-32. Needed to repeat interrupted write on DLA-32.
+--dla32      analyzer is DLA-32. Firmware and new project bootloader say which model it is. Other bootloaders do not:
+             script then assumes DLA-16 and refuses FPGA image for DLA-32. Needed there to repeat interrupted write
+             on DLA-32.
 
 mcu, full and fpga: when USB drops during transfer, script waits up to 60 s for analyzer to return,
 then starts same image again from its start, at most 3 attempts per image. FNIRSI's bootloader: any
@@ -89,6 +90,8 @@ FNIRSI_BOOTLOADER_MARK = 0
 FNIRSI_ANSWER_BYTES = PACKET
 FNIRSI_ATTEMPTS = 8
 DEVICE_NAME_AT = 13
+BOOTLOADER_MODEL_AT = 10
+CHANNELS_OF_BOOTLOADER_MODEL = {b"\xfc": 16, b"\xfa": 32}
 CHANNELS_OF_DEVICE_NAME = {b"DL16": 16, b"DL32": 32}
 FLASH_ID = bytes([0x85, 0x20, 0x18])
 FPGA_LIMIT = 0x100000
@@ -481,9 +484,9 @@ def waits_in_own_bootloader(reply):
 
 
 def installer_failure(why):
-    return FlashError(f"bootloader installer did not finish: {why}. If status light flashes red and blue, installer "
-                      "failed: unplug analyzer and plug it in again. If it answers then, run 'status' and try again. If "
-                      "nothing answers, install bootloader with case open (README, section 'Optional: project bootloader "
+    return FlashError(f"bootloader installer did not finish: {why}. If status light flashes red and blue, writing "
+                      "failed and installer goes on trying: leave analyzer plugged in for some minutes and run 'status'. "
+                      "If light still flashes then, unplug analyzer and plug it in again. If nothing answers, install bootloader with case open (README, section 'Optional: project bootloader "
                       "with case open').")
 
 
@@ -781,6 +784,8 @@ def fpga_image_from_file(path, force):
 
 
 def reported_channels(dla, reply):
+    if waits_in_own_bootloader(reply):
+        return CHANNELS_OF_BOOTLOADER_MODEL.get(bytes(reply[BOOTLOADER_MODEL_AT:BOOTLOADER_MODEL_AT + 1]))
     if not application_running(reply):
         return None
     data = dla.exchange(b"\x0a\x10", "device data query")

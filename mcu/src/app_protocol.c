@@ -113,11 +113,13 @@ int app_vendor_command(const struct AppHardware* hardware, uint8_t request, uint
   return request == APP_CMD_STREAM_STOP && app_stop_capture(hardware);
 }
 
-static uint16_t refuse_short(uint8_t command, uint8_t* reply) {
+static uint16_t refuse(uint8_t command, uint8_t reason, uint8_t* reply) {
   reply_status(reply, command, 0);
-  reply[3] = APP_FPGA_BAD_LENGTH;
+  reply[3] = reason;
   return APP_REPLY_BYTES;
 }
+
+static uint16_t refuse_short(uint8_t command, uint8_t* reply) { return refuse(command, APP_FPGA_BAD_LENGTH, reply); }
 
 static uint16_t resume(const struct AppHardware* hardware, const uint8_t* command, uint16_t length,
                        uint8_t* reply) {
@@ -147,6 +149,8 @@ static uint16_t fpga_read(const struct AppHardware* hardware, const uint8_t* com
   uint32_t word = 0;
   int result;
   if (length < 4) return refuse_short(APP_CMD_FPGA_READ, reply);
+  // WHY: The answer would land in place of a block of samples, and the capture would end with a fault.
+  if (hardware->streaming()) return refuse(APP_CMD_FPGA_READ, APP_FPGA_STREAMING, reply);
   result = hardware->fpga_read(little_endian16(command + 2), &word);
   reply_fpga(reply, APP_CMD_FPGA_READ, result);
   if (result == 0) put_little_endian(reply + 4, word, 4);

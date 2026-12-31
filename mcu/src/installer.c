@@ -115,3 +115,10 @@ enum InstallerResult installer_run(const struct InstallerPort* port, const struc
   port->reset();
   return result;
 }
+
+void installer_run_until_installed(const struct InstallerPort* port, const struct InstallerImage* image) {
+  enum InstallerResult result;
+  do {
+    result = installer_run(port, image);
+  } while (result != INSTALLER_WRITTEN && result != INSTALLER_ALREADY_IN_PLACE);
+}

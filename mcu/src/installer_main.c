@@ -19,17 +19,22 @@ enum : uint16_t {
 enum : uint32_t {
   kBlinkMs = 500,
   kFeedMs = 100,
+  kBlinksBeforeNextRun = 20,
 };
 
 const char installer_mark[] __attribute__((used, retain)) = "megabyte DLA16-BOOTLOADER-INSTALLER";
 
 static void restart(void) { software_reset(); }
 
-[[noreturn]] static void show_failure(enum InstallerResult result) {
+static void show_failure(enum InstallerResult result) {
+  static uint8_t light_ready;
   (void)result;
-  clock_init();
-  fpga_link_init();
-  for (uint32_t blink = 0;; ++blink) {
+  if (!light_ready) {
+    clock_init();
+    fpga_link_init();
+    light_ready = 1;
+  }
+  for (uint32_t blink = 0; blink < kBlinksBeforeNextRun; ++blink) {
     (void)fpga_link_write(kRegisterLight, (blink & 1u) != 0 ? kLightBlue : kLightRed);
     for (uint32_t waited = 0; waited < kBlinkMs; waited += kFeedMs) {
       watchdog_feed();
@@ -46,5 +51,5 @@ static const struct InstallerPort kPort = {
 int main(void) {
   const struct InstallerImage image = {installer_boot_words, installer_boot_size, installer_boot_crc};
   clock_set_120mhz();
-  show_failure(installer_run(&kPort, &image));
+  installer_run_until_installed(&kPort, &image);
 }

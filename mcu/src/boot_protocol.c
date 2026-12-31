@@ -5,6 +5,7 @@
 #include "boot_protocol.h"
 
 #include "image_start.h"
+#include "model.h"
 
 #define COMMAND_MARK 0x0Au
 #define CMD_DEVICE_DATA 0x10u
@@ -228,6 +229,13 @@ static uint16_t reply_crc(struct BootUpdate* update, const struct BootHardware* 
   return BOOT_REPLY_BYTES;
 }
 
+static uint8_t reported_model(const struct BootHardware* hardware) {
+  uint32_t word = 0;
+  if (hardware->read(MODEL_FACTORY_WORD_ADDRESS, &word, 1) != 0) return 0;
+  const uint8_t model = model_from_factory_word(word);
+  return model == MODEL_DL16 || model == MODEL_DL32 ? model : 0u;
+}
+
 uint16_t boot_handle_command(struct BootUpdate* update, const struct BootHardware* hardware, const uint8_t* command,
                              uint16_t length, uint8_t* reply) {
   uint16_t i;
@@ -240,6 +248,7 @@ uint16_t boot_handle_command(struct BootUpdate* update, const struct BootHardwar
       reply[3] = hardware->boot_selection() == BOOTLOADER_NEXT ? 0x62u : 0x61u;
       reply[6] = 1;
       reply[9] = BOOT_PROTOCOL_MARK;
+      reply[BOOT_MODEL_AT] = reported_model(hardware);
       return BOOT_REPLY_BYTES;
     case CMD_FLUSH:
       for (i = 0; i < BOOT_REPLY_BYTES; ++i) reply[i] = 0xFF;

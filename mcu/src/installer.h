@@ -47,5 +47,6 @@ struct InstallerPort {
 uint32_t installer_crc32(const uint32_t* words, uint32_t size);
 enum InstallerResult installer_check_image(const struct InstallerImage* image);
 enum InstallerResult installer_run(const struct InstallerPort* port, const struct InstallerImage* image);
+void installer_run_until_installed(const struct InstallerPort* port, const struct InstallerImage* image);
 
 #endif
