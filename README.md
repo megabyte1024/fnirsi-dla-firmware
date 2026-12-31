@@ -10,7 +10,8 @@ Firmware:
 - On DLA-32 Plus, with an FPGA firmware of its own: 32 inputs at up to 50 MHz, and 1 to 16 inputs, any of the 32, at
   the rates above. Firmware 0.91 was tested on a DLA-32 Plus, newer versions were not (see "Before you start").
 - Glitch filter, off by default.
-- Adjustable input threshold and four signal generator outputs (P0 to P3), as with FNIRSI firmware.
+- Adjustable input threshold and four signal generator outputs (P0 to P3), as with FNIRSI firmware. An output stays on
+  after the program that started it has ended, until it is stopped or the analyzer is unplugged.
 - Ready for captures sooner after power-up than with FNIRSI firmware.
 - More stable: long, fast captures complete more often than with FNIRSI firmware.
 - Each analyzer reports a USB serial number of its own, made from its chip's unique ID (FNIRSI firmware reports
