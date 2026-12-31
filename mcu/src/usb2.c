@@ -40,6 +40,12 @@ static uint8_t ep2_tx_buffer[kUsb2CommandPacketBytes] __attribute__((section(".d
 static uint8_t pending_address;
 static uint8_t configuration;
 
+static void reset_command_endpoint(void) {
+  R16_UEP2_T_LEN = 0;
+  R8_UEP2_TX_CTRL = USB2_RESPOND_NAK;
+  R8_UEP2_RX_CTRL = USB2_RESPOND_ACK;
+}
+
 static void reset_endpoints(void) {
   R8_USB_DEV_AD = 0;
   pending_address = 0;
@@ -47,9 +53,7 @@ static void reset_endpoints(void) {
   R16_UEP0_T_LEN = 0;
   R8_UEP0_TX_CTRL = USB2_RESPOND_NAK;
   R8_UEP0_RX_CTRL = USB2_RESPOND_ACK;
-  R16_UEP2_T_LEN = 0;
-  R8_UEP2_TX_CTRL = USB2_RESPOND_NAK;
-  R8_UEP2_RX_CTRL = USB2_RESPOND_ACK;
+  reset_command_endpoint();
 }
 
 void usb2_init(void) {
@@ -94,6 +98,7 @@ static int32_t standard_request(void) {
       return 0;
     case kReqSetConfiguration:
       configuration = value_low;
+      reset_command_endpoint();
       return 0;
     case kReqGetConfiguration:
       return answer(&configuration, 1, requested);
