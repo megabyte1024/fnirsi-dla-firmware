@@ -323,6 +323,9 @@ in place of `VERSION`:
 python tools/dla_flash.py full dla16_VERSION_fpga_16009.bin
 ```
 
+The script refuses a firmware file that is incomplete, for example after a broken download, and a file that is no
+firmware.
+
 MCU firmware takes about 15 seconds, a file with both parts about half a minute. At the end, unplug the analyzer and
 plug it in again: the FPGA loads its firmware only at power-up.
 
@@ -469,7 +472,10 @@ On an analyzer that has project bootloader, the bootloader installer puts the bo
 example a newer one. The build makes `build/dla_installer.bin` next to the bootloader and the firmware. Do not unplug
 the analyzer while the script runs.
 
-If the analyzer shows up as bootloader after the computer was switched on, a newer bootloader helps: it starts the
+A newer bootloader starts only an image that begins like firmware. With any other file written as MCU firmware the
+analyzer waits in its bootloader, so firmware can be installed again.
+
+If the analyzer shows up as bootloader after the computer was switched on, a newer bootloader helps too: it starts the
 firmware by itself 10 seconds after the computer has found the analyzer.
 
 1. Install the installer like MCU firmware:

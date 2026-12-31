@@ -4,6 +4,8 @@
 
 #include "boot_protocol.h"
 
+#include "image_start.h"
+
 #define COMMAND_MARK 0x0Au
 #define CMD_DEVICE_DATA 0x10u
 #define CMD_FLUSH 0x0Bu
@@ -24,8 +26,8 @@
 #define NO_FLASH_ID_HIGH 0xFFFFFFu
 
 int boot_application_complete(const struct BootHardware* hardware) {
-  uint32_t word = BOOT_ERASED_WORD;
-  return hardware->read(BOOT_APP_ADDRESS, &word, 1) == 0 && word != BOOT_ERASED_WORD && word != 0xFFFFFFFFu;
+  uint32_t word = 0;
+  return hardware->read(BOOT_APP_ADDRESS, &word, 1) == 0 && image_begins_with_jump(word);
 }
 
 int boot_should_start_application(const struct BootHardware* hardware) {

@@ -4,9 +4,9 @@
 
 #include "installer.h"
 
+#include "image_start.h"
+
 #define PAGE_WORDS (INSTALLER_PAGE_BYTES / 4u)
-#define JAL_OPCODE_AND_RD_MASK 0xFFFu
-#define JAL_TO_X0 0x06Fu
 #define FIRST_CODE_OFFSET 8u
 #define CRC32_POLYNOMIAL 0xEDB88320u
 #define COMPARE_SAME 0
@@ -35,7 +35,7 @@ enum InstallerResult installer_check_image(const struct InstallerImage* image) {
   if (image->size > INSTALLER_SECTOR_BYTES) return INSTALLER_IMAGE_TOO_LONG;
   if ((image->size & 3u) != 0) return INSTALLER_IMAGE_NOT_WORDS;
   if (installer_crc32(image->words, image->size) != image->crc) return INSTALLER_IMAGE_CRC_WRONG;
-  if (image->size < FIRST_CODE_OFFSET || (image->words[0] & JAL_OPCODE_AND_RD_MASK) != JAL_TO_X0 ||
+  if (image->size < FIRST_CODE_OFFSET || !image_begins_with_jump(image->words[0]) ||
       image->words[1] != INSTALLER_START_MARKER) {
     return INSTALLER_IMAGE_NOT_BOOTLOADER;
   }

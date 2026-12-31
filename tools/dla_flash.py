@@ -2,7 +2,7 @@
 """Install project bootloader and firmware on FNIRSI DLA-16 or DLA-32 logic analyzer.
 
 usage: python dla_flash.py status
-       python dla_flash.py mcu FILE
+       python dla_flash.py mcu FILE [--force]
        python dla_flash.py bootloader BOOTLOADER.bin FIRMWARE.bin
        python dla_flash.py full FILE [--force] [--rewrite] [--dla32]
        python dla_flash.py fpga FILE [--force] [--rewrite] [--dla32]
@@ -25,7 +25,8 @@ full         install MCU part, then FPGA part, of firmware file. FILE: FNIRSI's 
              image loads only at power-up.
 fpga         same for FPGA part only, through project bootloader. FILE: firmware file (its FPGA part is taken)
              or raw FPGA image.
---force      write FPGA image that is not known, or onto flash chip with other id. With 'full' also: send
+--force      with 'mcu': write MCU image without start mark of project firmware. Watchdog does not guard such image: if it
+             hangs, repair needs case open. With 'fpga' and 'full': write FPGA image that is not known, or onto flash chip with other id. With 'full' also: send
              project file through FNIRSI's bootloader, which is not known to work; if analyzer then does not
              start, repair needs case open. FPGA image of other model is always refused.
 --rewrite    write FPGA image even if analyzer holds it already (FNIRSI's bootloader always writes it).
@@ -72,6 +73,10 @@ OPEN_WAIT_S = 15
 RAW_IMAGE_WIRE_NAME = "MCU_V1.1.bin"
 RAW_FPGA_WIRE_NAME = "FPGA_V2.0.bin"
 OWN_MARK = b"megabyte"
+OWN_START_MARK = b"BTSC"
+FIRMWARE_FILE_START = b"APP_"
+JAL_TO_X0 = 0x06F
+JAL_OPCODE_AND_RD_MASK = 0xFFF
 INSTALLER_MARK = b"DLA16-BOOTLOADER-INSTALLER"
 BOOTLOADER_INSTALLED = "Bootloader installed. Now install MCU firmware: python tools/dla_flash.py mcu FILE"
 OWN_MARK_AT = 9
@@ -528,15 +533,30 @@ def parse_container(blob):
     return entries
 
 
-def firmware_image(path):
+def refuse_cut_firmware_file(path, blob):
+    if blob.startswith(FIRMWARE_FILE_START):
+        raise FlashError(f"{path}: firmware file is incomplete or damaged; nothing written. Download it again.")
+
+
+def begins_with_jump(image):
+    return int.from_bytes(image[:4], "little") & JAL_OPCODE_AND_RD_MASK == JAL_TO_X0
+
+
+def firmware_image(path, force=False):
     blob = open(path, "rb").read()
     try:
         (name, image), _ = parse_container(blob)
         return image, mcu_wire_name(name), f"FNIRSI's firmware from {os.path.basename(path)} ({name})"
     except (ValueError, struct.error, UnicodeDecodeError):
         pass
+    refuse_cut_firmware_file(path, blob)
     if not 1024 <= len(blob) <= APP_LIMIT:
         raise FlashError(f"{path}: {len(blob)} bytes is no firmware image (1 KiB to {APP_LIMIT // 1024} KiB)")
+    if not begins_with_jump(blob):
+        raise FlashError(f"{path} is no firmware image: it does not begin with jump instruction; nothing written")
+    if blob[4:8] != OWN_START_MARK and not force:
+        raise FlashError(f"{path} is no project firmware; nothing written. If it hangs, analyzer needs repair with case "
+                         "open (--force writes it anyway)")
     return blob, RAW_IMAGE_WIRE_NAME, f"firmware image {os.path.basename(path)}"
 
 
@@ -603,8 +623,8 @@ def send_mcu_image(dla, wire_name, image, command):
             print(f"  MCU image: starting again ({attempt + 1} of {MCU_ATTEMPTS})")
 
 
-def install_firmware(path, dla=None):
-    image, wire_name, what = firmware_image(path)
+def install_firmware(path, dla=None, force=False):
+    image, wire_name, what = firmware_image(path, force)
     print(f"Installing {what}, {len(image)} bytes.")
     if dla is None:
         dla = Dla()
@@ -746,6 +766,7 @@ def fpga_image_from_file(path, force):
     try:
         parts = pack.parse_container(blob)
     except pack.PackError:
+        refuse_cut_firmware_file(path, blob)
         image, name = blob, os.path.basename(path)
     else:
         image, name = parts[1].data, parts[1].name
@@ -1460,12 +1481,12 @@ def main(argv):
     try:
         if command == "status" and not files and not options:
             show_status()
-        elif command == "mcu" and len(files) <= 1 and not options:
+        elif command == "mcu" and len(files) <= 1 and set(options) <= {"--force"}:
             if not files:
                 print(__doc__)
                 print(f"'mcu' needs MCU firmware file: python {os.path.basename(__file__)} mcu FILE")
                 return 1
-            install_firmware(files[0])
+            install_firmware(files[0], force=flags["force"])
         elif command == "bootloader" and len(files) <= 2 and not options:
             if len(files) < 2:
                 print(__doc__)
