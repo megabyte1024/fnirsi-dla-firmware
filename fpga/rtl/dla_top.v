@@ -44,8 +44,8 @@ module dla_top #(
 );
 
   localparam integer CHANNEL_BITS = CHANNELS == 32 ? 5 : 4;
-  localparam [15:0] DESIGN_ID_DLA16 = 16'd16009;
-  localparam [15:0] DESIGN_ID_DLA32 = 16'd32009;
+  localparam [15:0] DESIGN_ID_DLA16 = 16'd16010;
+  localparam [15:0] DESIGN_ID_DLA32 = 16'd32010;
   localparam [15:0] DESIGN_ID = CHANNELS == 32 ? DESIGN_ID_DLA32 : DESIGN_ID_DLA16;
   localparam [79:0] INPUTS_IN_ORDER = CHANNELS == 32 ? 80'h7B9A_C5A9_2839_8A41_8820 : 80'hFEDC_BA98_7654_3210;
   localparam [15:0] REG_RATE = 16'h000A;
@@ -92,7 +92,6 @@ module dla_top #(
   localparam integer PWM_COUNT = 6;
   localparam integer PWM_WORDS = PWM_COUNT * 4;
   localparam integer GENERATOR_COUNT = 4;
-  localparam integer GENERATOR_WORDS = GENERATOR_COUNT * 4;
   localparam integer THRESHOLD_PWM_BITS = 11;
   localparam integer GENERATOR_PWM_BITS = 28;
 
@@ -223,24 +222,21 @@ module dla_top #(
 
   reg  [PWM_WORDS*16-1:0] pwm_config = {PWM_WORDS*16{1'b0}};
   reg  [PWM_WORDS*16-1:0] pwm_active = {PWM_WORDS*16{1'b0}};
-  reg                     pwm_config_toggle = 1'b0;
-  reg                     generator_config_toggle = 1'b0;
-  reg  [4:0]              pwm_toggle_sync = 5'b00000;
-  reg  [4:0]              generator_toggle_sync = 5'b00000;
+  reg  [PWM_COUNT-1:0]    pwm_config_toggle = {PWM_COUNT{1'b0}};
+  reg  [PWM_COUNT*5-1:0]  pwm_toggle_sync = {PWM_COUNT*5{1'b0}};
   reg                     pwm_write = 1'b0;
   reg  [5:0]              pwm_write_index = 6'd0;
   reg  [15:0]             pwm_write_value = 16'd0;
   reg  [PWM_WORDS-1:0]    pwm_word_hit = {PWM_WORDS{1'b0}};
   reg  [15:0]             pwm_word_value = 16'd0;
-  reg                     pwm_word_write = 1'b0;
-  reg                     generator_word_write = 1'b0;
+  reg  [PWM_COUNT-1:0]    pwm_config_complete = {PWM_COUNT{1'b0}};
   reg  [PWM_COUNT-1:0]    pwm_update_q /* synthesis syn_preserve = 1 */ = {PWM_COUNT{1'b0}};
-  reg                     generator_restart_q = 1'b0;
-  wire                    pwm_update = pwm_toggle_sync[4] != pwm_toggle_sync[3];
-  wire                    generator_restart = generator_toggle_sync[4] != generator_toggle_sync[3];
+  wire [PWM_COUNT-1:0]    pwm_update = pwm_toggle_sync[PWM_COUNT*4 +: PWM_COUNT] ^
+                                       pwm_toggle_sync[PWM_COUNT*3 +: PWM_COUNT];
   wire [PWM_COUNT-1:0]    pwm_level;
 
   integer pwm_chunk;
+  integer pwm_channel_number;
   integer pwm_word;
   integer gathered_word;
   integer order_slot;
@@ -442,7 +438,7 @@ module dla_top #(
     for (pwm_number = 0; pwm_number < GENERATOR_COUNT; pwm_number = pwm_number + 1) begin : generator_channel
       generator_output #(.WIDTH(GENERATOR_PWM_BITS)) u_generator (
           .clk(clk_200m),
-          .restart(generator_restart_q),
+          .restart(pwm_update_q[pwm_number]),
           .low_ticks(pwm_active[pwm_number*64 +: GENERATOR_PWM_BITS]),
           .high_ticks(pwm_active[pwm_number*64+32 +: GENERATOR_PWM_BITS]),
           .out(pwm_level[pwm_number])
@@ -463,10 +459,8 @@ module dla_top #(
   assign threshold_sign = pwm_level[5];
 
   always @(posedge clk_200m) begin
-    pwm_toggle_sync <= {pwm_toggle_sync[3:0], pwm_config_toggle};
-    generator_toggle_sync <= {generator_toggle_sync[3:0], generator_config_toggle};
-    pwm_update_q <= {PWM_COUNT{pwm_update}};
-    generator_restart_q <= generator_restart;
+    pwm_toggle_sync <= {pwm_toggle_sync[PWM_COUNT*4-1:0], pwm_config_toggle};
+    pwm_update_q <= pwm_update;
     for (pwm_chunk = 0; pwm_chunk < PWM_COUNT; pwm_chunk = pwm_chunk + 1)
       if (pwm_update_q[pwm_chunk]) pwm_active[pwm_chunk*64 +: 64] <= pwm_config[pwm_chunk*64 +: 64];
   end
@@ -572,12 +566,11 @@ module dla_top #(
       if (pwm_word_hit[pwm_word]) pwm_config[pwm_word*16 +: 16] <= pwm_word_value;
     end
     pwm_word_value <= pwm_write_value;
-    pwm_word_write <= pwm_write;
-    generator_word_write <= pwm_write && pwm_write_index < GENERATOR_WORDS[5:0];
-    if (pwm_word_write) begin
-      pwm_config_toggle <= !pwm_config_toggle;
-      if (generator_word_write) generator_config_toggle <= !generator_config_toggle;
-    end
+    for (pwm_channel_number = 0; pwm_channel_number < PWM_COUNT; pwm_channel_number = pwm_channel_number + 1)
+      // WHY: Only the last word makes a generator's values active: it must not run with a mix of old and new.
+      pwm_config_complete[pwm_channel_number] <= pwm_write && pwm_write_index[5:2] == pwm_channel_number[3:0] &&
+                                                 (pwm_channel_number >= GENERATOR_COUNT || pwm_write_index[1:0] == 2'd3);
+    pwm_config_toggle <= pwm_config_toggle ^ pwm_config_complete;
 
     if (write_strobe) begin
       if (access_register == REG_ADC_ADDRESS) begin

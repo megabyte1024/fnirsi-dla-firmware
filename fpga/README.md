@@ -19,7 +19,7 @@ everything but the inputs. It was tested on one DLA-32 Plus: all 32 inputs and a
   n in lane n. Channel count register 0x19 takes 0x40 for 32 lanes. Order registers 0x1A to 0x21 hold input numbers up to
   31.
 - Register 0xE4 has the glitch filter's bypass for inputs 17 to 32, as 0xE3 has it for 1 to 16.
-- Register 0xE1 reads the design number: 32009 (DLA-16 Plus: 16009), inputs of the model times 1000 plus the version of the
+- Register 0xE1 reads the design number: 32010 (DLA-16 Plus: 16010), inputs of the model times 1000 plus the version of the
   design. MCU firmware starts a capture only with the design of its model, otherwise stream fault 13.
 - The start command (frame 0x12) has inputs 17 to 32 of the channel mask in payload bytes 6 and 7, which are 0 for DLA-16
   Plus and ignored there. With 17 or more inputs in the mask all 32 lanes are sent.
@@ -27,7 +27,7 @@ everything but the inputs. It was tested on one DLA-32 Plus: all 32 inputs and a
 - Sources: `rtl/` (Verilog, top module `dla_top`), `constraints/dla16.fdc` and `constraints/dla32.fdc` (pins and clocks).
 - Build: `python fpga/build.py [--model 16|32] [--pds-bin DIR] [--jobs N]` gives `build-fpga/dla16_fpga.bin`, or
   `build-fpga-32/dla32_fpga.bin` with `--model 32`. Install it with `python tools/dla_flash.py fpga FILE`. The build
-  adds the text "megabyte DLA16 FPGA design 16009" (or "DLA32" and 32009) after the bitstream; install tools (this repository's
+  adds the text "megabyte DLA16 FPGA design 16010" (or "DLA32" and 32010) after the bitstream; install tools (this repository's
   scripts, bitoscope) know the image by it.
 
 - It is built with Pango Design Suite (PDS), the FPGA design program of the chip's maker, Pango Microsystems, which needs a

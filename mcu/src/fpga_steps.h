@@ -17,8 +17,8 @@
 #define FPGA_STEP_START_CHECK_DESIGN 6u
 #define FPGA_STEP_IDLE 7u
 #define FPGA_STEP_RELOAD_FPGA 8u
-#define FPGA_DESIGN_ID_DL16 16009u
-#define FPGA_DESIGN_ID_DL32 32009u
+#define FPGA_DESIGN_ID_DL16 16010u
+#define FPGA_DESIGN_ID_DL32 32010u
 
 struct FpgaStep {
   uint8_t kind;
