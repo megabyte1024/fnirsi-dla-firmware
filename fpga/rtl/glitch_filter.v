@@ -17,36 +17,29 @@ module glitch_filter #(
   reg  [9:0]   more_than_one = 10'd0;
   reg  [9:0]   more_than_one_later = 10'd0;
   reg  [7:0]   needs_same = 8'hFF;
+  reg  [CHANNELS-1:0] passes_unfiltered = {CHANNELS{1'b0}};
 
   reg  [CHANNELS*8-1:0] recent_words [0:127];
   reg  [6:0]   write_index = 7'd0;
-  reg  [CHANNELS*8-1:0] word_to_store = {CHANNELS*8{1'b0}};
-  reg  [6:0]   delay_words = 7'd0;
-  reg  [2:0]   delay_samples = 3'd0;
-  reg  [CHANNELS-1:0] passes_unfiltered = {CHANNELS{1'b0}};
+  reg  [CHANNELS*8-1:0] newest_word = {CHANNELS*8{1'b0}};
   reg  [CHANNELS*8-1:0] delayed_word = {CHANNELS*8{1'b0}};
-  reg  [CHANNELS*8-1:0] delayed_word_later = {CHANNELS*8{1'b0}};
   reg  [CHANNELS*8-1:0] delayed_word_before = {CHANNELS*8{1'b0}};
 
-  wire [9:0]   filter_delay = width > 10'd1 ? width - 10'd1 : 10'd0;
+  wire [2:0]   delay_samples = more_than_one[2:0];
 
   integer back;
 
   always @(posedge clk) begin
-    more_than_one <= filter_delay;
+    more_than_one <= width > 10'd1 ? width - 10'd1 : 10'd0;
     more_than_one_later <= more_than_one;
     for (back = 0; back < 8; back = back + 1) needs_same[back] <= width > back[9:0] + 10'd1;
-    {delay_words, delay_samples} <= filter_delay;
     passes_unfiltered <= unfiltered;
-  end
 
-  always @(posedge clk) begin
-    word_to_store <= samples;
+    newest_word <= samples;
     write_index <= write_index + 7'd1;
-    recent_words[write_index] <= word_to_store;
-    delayed_word <= recent_words[write_index - 7'd1 - delay_words];
-    delayed_word_later <= delayed_word;
-    delayed_word_before <= delayed_word_later;
+    recent_words[write_index] <= newest_word;
+    delayed_word <= recent_words[write_index - 7'd1 - more_than_one[9:3]];
+    delayed_word_before <= delayed_word;
   end
 
   genvar channel;
@@ -54,38 +47,29 @@ module glitch_filter #(
   genvar distance;
   generate
     for (channel = 0; channel < CHANNELS; channel = channel + 1) begin : per_channel
-      reg  [7:0] word = 8'd0;
-      reg  [7:0] compared_word = 8'd0;
+      reg        sample_before = 1'b0;
       reg  [7:0] same_as_before = 8'd0;
-      reg  [7:0] counted_word = 8'd0;
       reg  [7:0] same_since_word_start = 8'd0;
       reg  [7:0] long_enough_in_word = 8'd0;
       reg  [2:0] last_change = 3'd0;
       reg  [10:0] short_by = 11'h7FF;
-      reg  [7:0] judged_word = 8'd0;
       reg  [7:0] long_enough = 8'd0;
-      reg  [7:0] known_in_half = 8'd0;
-      reg  [7:0] level_in_half = 8'd0;
-      reg        held_level = 1'b0;
-      reg  [7:0] unfiltered_word = 8'd0;
+      reg  [7:0] level = 8'd0;
 
-      wire [15:0] two_words = {delayed_word_later[channel*8 +: 8], delayed_word_before[channel*8 +: 8]};
+      wire [7:0]  word = newest_word[channel*8 +: 8];
+      wire [15:0] two_words = {delayed_word[channel*8 +: 8], delayed_word_before[channel*8 +: 8]};
       wire [3:0]  oldest_bit = 4'd8 - {1'b0, delay_samples};
-      wire [3:0]  first_half = (level_in_half[3:0] & known_in_half[3:0]) | (~known_in_half[3:0] & {4{held_level}});
-      wire [3:0]  second_half = (level_in_half[7:4] & known_in_half[7:4]) | (~known_in_half[7:4] & {4{first_half[3]}});
-      wire [7:0]  filtered_word = {second_half, first_half};
       wire        enough_already = short_by[10];
       wire        enough_in_this_word = short_by[9:3] == 7'd0;
       wire [7:0]  enough_from = 8'hFF << short_by[2:0];
       wire [9:0]  short_before = same_since_word_start[7] ? short_by[9:0] & {10{!enough_already}} : more_than_one_later;
       wire [2:0]  change_after_4 = same_as_before[7] ? same_as_before[6] ? same_as_before[5] ? 3'd4 : 3'd5 : 3'd6 : 3'd7;
       wire [2:0]  change_before_4 = same_as_before[3] ? same_as_before[2] ? same_as_before[1] ? 3'd0 : 3'd1 : 3'd2 : 3'd3;
-      wire [7:0] since_word_start;
-      wire [7:0] in_word;
-      wire [7:0] long_enough_with_earlier;
-      wire [7:0] known_next;
-      wire [7:0] level_next;
+      wire [7:0]  since_word_start;
+      wire [7:0]  in_word;
+      wire [8:0]  level_held;
 
+      assign level_held[0] = filtered[channel*8 + 7];
       for (bit_number = 0; bit_number < 8; bit_number = bit_number + 1) begin : per_bit
         wire [bit_number:0] same_or_not_needed;
 
@@ -95,42 +79,23 @@ module glitch_filter #(
         end
         assign in_word[bit_number] = &same_or_not_needed;
         assign since_word_start[bit_number] = &same_as_before[bit_number:0];
-        assign long_enough_with_earlier[bit_number] =
-            same_since_word_start[bit_number] &&
-            (enough_already || (enough_in_this_word && enough_from[bit_number]));
-
-        if (bit_number % 4 == 0) begin : first_of_half
-          assign known_next[bit_number] = long_enough[bit_number];
-          assign level_next[bit_number] = judged_word[bit_number];
-        end else begin : later_of_half
-          assign known_next[bit_number] = |long_enough[bit_number:bit_number / 4 * 4];
-          assign level_next[bit_number] =
-              long_enough[bit_number] ? judged_word[bit_number] : level_next[bit_number - 1];
-        end
+        assign level_held[bit_number + 1] = long_enough[bit_number] ? level[bit_number] : level_held[bit_number];
       end
 
       always @(posedge clk) begin
-        word <= samples[channel*8 +: 8];
+        sample_before <= word[7];
+        same_as_before <= ~(word ^ {word[6:0], sample_before});
 
-        compared_word <= word;
-        same_as_before <= ~(word ^ {word[6:0], compared_word[7]});
-
-        counted_word <= compared_word;
         same_since_word_start <= since_word_start;
         long_enough_in_word <= in_word;
         last_change <= &same_as_before[7:4] ? change_before_4 : change_after_4;
 
-        judged_word <= counted_word;
-        long_enough <= long_enough_in_word | long_enough_with_earlier;
         short_by <= {1'b0, short_before} + {8'hFF, last_change};
+        long_enough <= {8{passes_unfiltered[channel]}} | long_enough_in_word |
+                       (same_since_word_start & ({8{enough_already}} | ({8{enough_in_this_word}} & enough_from)));
+        level <= two_words[oldest_bit +: 8];
 
-        known_in_half <= known_next;
-        level_in_half <= level_next;
-
-        held_level <= filtered_word[7];
-        unfiltered_word <= two_words[oldest_bit +: 8];
-
-        filtered[channel*8 +: 8] <= passes_unfiltered[channel] ? unfiltered_word : filtered_word;
+        filtered[channel*8 +: 8] <= level_held[8:1];
       end
     end
   endgenerate
