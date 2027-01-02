@@ -25,7 +25,7 @@ enum : uint32_t {
   kLongestPacketUs = 12u,
   kBlackboxPacketTooLate = 0x47u,
   kCommandWindowEveryMs = 8u,
-  kPacketsInCommandWindow = 4u,
+  kPacketsInCommandWindow = 14u,
   kPacketsWhileFrameArrives = 64u,
   kEnabledFlags = USB2_FLAG_SETUP | USB2_FLAG_TRANSFER | USB2_FLAG_BUS_RESET,
   kEventMask = USB2_STATUS_ENDPOINT_MASK | (USB2_STATUS_TOKEN_MASK << USB2_STATUS_TOKEN_SHIFT),
