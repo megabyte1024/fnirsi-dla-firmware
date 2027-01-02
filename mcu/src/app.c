@@ -266,6 +266,7 @@ int main(void) {
       usb_command_reply(reply, app_resume_reply(&resumed, reply));
     }
     if (usb_generation() == USB_GENERATION_3) watch_usb3_turns();
+    if (usb_generation() == USB_GENERATION_2) usb2_device_let_commands_in(now_ms);
     interrupts_on();
     if (app_watchdog_should_feed(&state, now_ms, usb_enumerated())) {
       watchdog_feed();
