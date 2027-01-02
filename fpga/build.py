@@ -31,10 +31,7 @@ MCU_LINES_OUT = tuple(f"hspi_data[{bit}]" for bit in range(32)) + ("hspi_valid_o
 MCU_LINE_REGISTERS_IN = tuple(f"u_link/bus_q [{bit}]" for bit in range(32)) + ("u_link/valid_q ",)
 LONGEST_PIN_PATH_CELLS = 16
 INPUT_CLOCKS = ("\\u_fast/ioclk_r1", "\\u_fast/ioclk_r2")
-INPUT_CLOCK_PERIOD_PS = 2000
-INPUT_GATE_MARGIN_LIMIT_PS = 300
-DELAYS_OF_FASTEST_TO_SLOWEST_CHIP_PERCENT = range(65, 101, 5)
-PLL_OUTPUT_DELAY_NS = re.compile(r"/CLK_OUT0_WL\s+td\s+(\d+\.\d+)")
+INPUT_BANK_SKEW_LIMIT_PS = 100
 ROUTING_UNROUTED_LIMIT = 100
 ROUTING_CHECK_SECONDS = 30
 STALLED_SEEDS_TO_GIVE_UP = 4
@@ -180,7 +177,9 @@ def delay_back_to_start(net: str, by_output: dict, delays: dict) -> tuple:
         if entry is None:
             break
         for part in (f"PORT {entry}", f"IOPATH {entry} {output}"):
-            edges = delays.get(instance, {}).get(part, (0, 0))
+            edges = delays.get(instance, {}).get(part)
+            if edges is None:
+                raise ValueError("routed design cannot be checked; no image written")
             least, most = least + min(edges), most + max(edges)
         if launching:
             return pins[launching], least, most
@@ -205,7 +204,8 @@ def mcu_line_margins(sim_text: str, sdf_text: str) -> dict:
     for _, instance, pins, _ in registers.values():
         data_pad, data_least, data_most = delay_back_to_start(pins["D"], by_output, delays)
         clock_pad, insertion_least, insertion_most = delay_back_to_start(pins["CK"], by_output, delays)
-        if clock_pad != MCU_CLOCK_IN or not data_pad.startswith(MCU_PAD_PREFIX):
+        if (clock_pad != MCU_CLOCK_IN or not data_pad.startswith(MCU_PAD_PREFIX) or
+                not {"PORT D", "PORT CK"} <= delays.get(instance, {}).keys()):
             raise ValueError("routed design cannot be checked; no image written")
         data_port, clock_port = delays[instance]["PORT D"], delays[instance]["PORT CK"]
         before = insertion_least + min(clock_port) - data_most - max(data_port)
@@ -220,47 +220,23 @@ def mcu_lines_safe(sim_text: str, sdf_text: str) -> bool:
     return min(mcu_line_margins(sim_text, sdf_text).values()) >= MCU_LINE_MARGIN_LIMIT_PS
 
 
-def delay_from_pll(net: str, by_output: dict, delays: dict) -> tuple:
-    start, least, most = delay_back_to_start(net, by_output, delays)
-    if start == net:
-        return net, 0, 0
-    pll_output, least_before, most_before = delay_from_pll(start, by_output, delays)
-    return pll_output, least_before + least, most_before + most
-
-
-def input_gate_opening(sim_text: str, sdf_text: str, report_text: str) -> tuple:
+def input_bank_clocks(sim_text: str, sdf_text: str) -> tuple:
     by_output, delays = cells_by_output(sim_text), delays_by_cell(sdf_text)
-    pll_delays = [round(1000 * float(ns)) for ns in PLL_OUTPUT_DELAY_NS.findall(report_text)]
-    if not pll_delays or any(clock not in by_output for clock in INPUT_CLOCKS):
-        raise ValueError("routed design cannot be checked; no image written")
-    open_after_clock, starts = [], set()
+    plls, arrivals = set(), []
     for clock in INPUT_CLOCKS:
-        _, gate, gate_pins, _ = by_output[clock]
-        opens_from, opens_least, opens_most = delay_from_pll(gate_pins["DI"], by_output, delays)
-        pll_kind, pll, pll_pins, _ = by_output.get(gate_pins["CLKIN"], ("", "", {}, ""))
-        if not pll_kind.startswith("V_PLL"):
+        _, buffer, pins, _ = by_output.get(clock, ("", "", {}, ""))
+        source = pins.get("CLKIN", "")
+        steps = [delays.get(buffer, {}).get(part) for part in ("PORT CLKIN", "IOPATH CLKIN CLKOUT")]
+        if not by_output.get(source, ("",))[0].startswith("V_PLL") or None in steps:
             raise ValueError("routed design cannot be checked; no image written")
-        clock_from, clock_least, clock_most = delay_from_pll(pll_pins["CLKIN1"], by_output, delays)
-        starts |= {opens_from, clock_from}
-        opens_least, opens_most = opens_least + min(delays[gate]["PORT DI"]), opens_most + max(delays[gate]["PORT DI"])
-        for port in (delays[pll]["PORT CLKIN1"], delays[gate]["PORT CLKIN"]):
-            clock_least, clock_most = clock_least + min(port), clock_most + max(port)
-        open_after_clock.append((opens_least - clock_most - max(pll_delays), opens_most - clock_least - max(pll_delays)))
-    if len(starts) != 1:
-        raise ValueError("routed design cannot be checked; no image written")
-    clocks_apart, margin = 0, INPUT_CLOCK_PERIOD_PS
-    for percent in DELAYS_OF_FASTEST_TO_SLOWEST_CHIP_PERCENT:
-        after_falling_edge = [divmod(ps * percent // 100 + INPUT_CLOCK_PERIOD_PS // 2, INPUT_CLOCK_PERIOD_PS)
-                              for bank in open_after_clock for ps in bank]
-        edges = [edge for edge, _ in after_falling_edge]
-        clocks_apart = max(clocks_apart, max(edges) - min(edges))
-        margin = min([margin] + [min(ps, INPUT_CLOCK_PERIOD_PS - ps) for _, ps in after_falling_edge])
-    return clocks_apart, margin
+        plls.add(source)
+        arrivals.append(sum(max(step) for step in steps))
+    return len(plls), abs(arrivals[0] - arrivals[1])
 
 
-def input_banks_start_together(sim_text: str, sdf_text: str, report_text: str) -> bool:
-    clocks_apart, margin = input_gate_opening(sim_text, sdf_text, report_text)
-    return clocks_apart == 0 and margin >= INPUT_GATE_MARGIN_LIMIT_PS
+def input_banks_start_together(sim_text: str, sdf_text: str) -> bool:
+    plls, skew = input_bank_clocks(sim_text, sdf_text)
+    return plls == 1 and skew <= INPUT_BANK_SKEW_LIMIT_PS
 
 
 def design_id(top_text: str, model: Model) -> str:
@@ -405,7 +381,7 @@ def seed_runner(fpga: Path, model: Model, out: Path, pds_bin: Path):
         sdf_text = (netlist / f"{TOP_MODULE}_sta.sdf").read_text(encoding="latin-1")
         try:
             if (not gray_pointers_safe(sim_text, sdf_text) or not mcu_lines_safe(sim_text, sdf_text) or
-                    not input_banks_start_together(sim_text, sdf_text, report_text)):
+                    not input_banks_start_together(sim_text, sdf_text)):
                 return "timing missed"
         except ValueError:
             return "timing missed"

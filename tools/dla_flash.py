@@ -299,12 +299,11 @@ class WchDevice:
             self.timeout_ms = timeout_ms
         length, ended = ctypes.c_ulong(len(buffer)), []
 
-        def call():
+        def request_that_may_never_return():
             done = getattr(self.dll, function)(self.index, number, buffer, ctypes.byref(length))
             ended.append(0 if done else wch_last_error())
 
-        # WHY: Transfer runs in its own thread: WCH's driver can keep a request past its time limit for good.
-        worker = threading.Thread(target=call, daemon=True)
+        worker = threading.Thread(target=request_that_may_never_return, daemon=True)
         worker.start()
         worker.join(timeout_ms / 1000 + WCH_MARGIN_S)
         if worker.is_alive():

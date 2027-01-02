@@ -10,6 +10,7 @@
 void data_link_start(uint16_t kept_blocks);
 void data_link_fault_start(uint8_t fault);
 void data_link_interrupt(void);
+void data_link_serve_receive(void);
 void data_link_stop(void);
 uint32_t data_link_transfers(void);
 int data_link_streaming(void);

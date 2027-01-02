@@ -18,29 +18,25 @@ module fast_inputs #(
   localparam [31:0] BANK_R1_OF_MODEL = CHANNELS == 32 ? 32'h00FF_017F : 32'h0000_0305;
   localparam [CHANNELS-1:0] BANK_R1_CHANNELS = BANK_R1_OF_MODEL[CHANNELS-1:0];
   localparam [7:0]  STEP_RELEASE_RESET = 8'h40;
-  localparam [7:0]  STEP_OPEN_GATE = 8'h80;
+  localparam [7:0]  STEP_START_CLOCK = 8'h80;
   localparam [7:0]  STEP_LAST = 8'hFF;
 
-  wire ioclk_r1_raw;
-  wire ioclk_r2_raw;
+  wire ioclk;
   wire ioclk_r1;
   wire ioclk_r2;
-  wire locked_r1;
-  wire locked_r2;
+  wire locked;
   wire rclk_raw;
   wire [CHANNELS*8-1:0] deserialized;
 
   reg  [1:0] locked_sync = 2'b00;
   reg  [7:0] step = 8'd0;
-  reg        gate_open = 1'b0;
+  reg        clock_held = 1'b1;
   reg        divider_run = 1'b0;
 
-  bank_pll u_pll_r1 (.clk_in(clk_ref), .clk_out(ioclk_r1_raw), .locked(locked_r1));
-  bank_pll u_pll_r2 (.clk_in(clk_ref), .clk_out(ioclk_r2_raw), .locked(locked_r2));
+  input_pll u_pll (.clk_in(clk_ref), .hold(clock_held), .clk_out(ioclk), .locked(locked));
 
-  // WHY: A bank counts samples from its gate's first pulse: gates that open on different edges shift the banks.
-  GTP_IOCLKBUF #(.GATE_EN("TRUE")) u_gate_r1 (.CLKIN(ioclk_r1_raw), .DI(gate_open), .CLKOUT(ioclk_r1));
-  GTP_IOCLKBUF #(.GATE_EN("TRUE")) u_gate_r2 (.CLKIN(ioclk_r2_raw), .DI(gate_open), .CLKOUT(ioclk_r2));
+  GTP_IOCLKBUF #(.GATE_EN("FALSE")) u_clock_r1 (.CLKIN(ioclk), .DI(1'b0), .CLKOUT(ioclk_r1));
+  GTP_IOCLKBUF #(.GATE_EN("FALSE")) u_clock_r2 (.CLKIN(ioclk), .DI(1'b0), .CLKOUT(ioclk_r2));
 
   GTP_IOCLKDIV #(.DIV_FACTOR("4"), .GRS_EN("FALSE")) u_divider (
       .CLKIN(ioclk_r2),
@@ -69,16 +65,16 @@ module fast_inputs #(
   always @(posedge rclk) samples <= deserialized;
 
   always @(posedge clk_ref) begin
-    locked_sync <= {locked_sync[0], ref_locked && locked_r1 && locked_r2};
+    locked_sync <= {locked_sync[0], ref_locked && locked};
     if (!locked_sync[1]) begin
       step <= 8'd0;
-      gate_open <= 1'b0;
+      clock_held <= 1'b1;
       divider_run <= 1'b0;
       ready <= 1'b0;
     end else if (step != STEP_LAST) begin
       step <= step + 8'd1;
       if (step == STEP_RELEASE_RESET) divider_run <= 1'b1;
-      if (step == STEP_OPEN_GATE) gate_open <= 1'b1;
+      if (step == STEP_START_CLOCK) clock_held <= 1'b0;
     end else begin
       ready <= 1'b1;
     end

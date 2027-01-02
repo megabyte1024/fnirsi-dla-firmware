@@ -576,7 +576,6 @@ module dla_top #(
     end
     pwm_word_value <= pwm_write_value;
     for (pwm_channel_number = 0; pwm_channel_number < PWM_COUNT; pwm_channel_number = pwm_channel_number + 1)
-      // WHY: Only the last word makes a generator's values active: it must not run with a mix of old and new.
       pwm_config_complete[pwm_channel_number] <= pwm_write && pwm_write_index[5:2] == pwm_channel_number[3:0] &&
                                                  (pwm_channel_number >= GENERATOR_COUNT || pwm_write_index[1:0] == 2'd3);
     pwm_config_toggle <= pwm_config_toggle ^ pwm_config_complete;

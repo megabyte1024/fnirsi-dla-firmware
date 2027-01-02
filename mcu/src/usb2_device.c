@@ -160,16 +160,19 @@ static uint8_t event_token(uint8_t status) {
   return (uint8_t)((status >> USB2_STATUS_TOKEN_SHIFT) & USB2_STATUS_TOKEN_MASK);
 }
 
-static void withdraw_burst(void) {
-  forget_burst();
-  R8_UEP1_TX_CTRL = (uint8_t)((R8_UEP1_TX_CTRL & ~USB2_RESPONSE_MASK) | USB2_RESPOND_NAK);
-  // WHY: Wait out a packet already on the wire: its late event would be counted for the next burst.
+static void wait_for_event_of_packet_still_on_wire(void) {
   delay_us(kLongestPacketUs);
   const uint8_t status = R8_USB_INT_ST;
   if ((R8_USB_INT_FG & USB2_FLAG_TRANSFER) == 0) return;
   if (event_endpoint(status) != kSampleEndpoint || event_token(status) != USB2_TOKEN_IN) return;
   sample_packet_taken();
   R8_USB_INT_FG = USB2_FLAG_TRANSFER;
+}
+
+static void withdraw_burst(void) {
+  forget_burst();
+  R8_UEP1_TX_CTRL = (uint8_t)((R8_UEP1_TX_CTRL & ~USB2_RESPONSE_MASK) | USB2_RESPOND_NAK);
+  wait_for_event_of_packet_still_on_wire();
 }
 
 static void clear_halt(uint8_t endpoint_address) {

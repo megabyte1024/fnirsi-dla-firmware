@@ -29,3 +29,5 @@ void interrupts_on(void) { __asm__ volatile("csrs mstatus, %0" : : "r"(kMachineI
 void interrupts_off(void) { __asm__ volatile("csrc mstatus, %0" : : "r"(kMachineInterruptEnable) : "memory"); }
 
 void interrupts_enable_hspi(void) { R32_PFIC_IENR1 = 1u << kHspiInterrupt; }
+
+void interrupts_disable_hspi(void) { R32_PFIC_IRER1 = 1u << kHspiInterrupt; }

@@ -24,7 +24,6 @@ static enum UsbChoiceStep try_usb3(struct UsbChoice* choice, const struct UsbSee
 enum UsbChoiceStep usb_choice_next(struct UsbChoice* choice, const struct UsbSeen* seen, uint32_t now_ms) {
   if (choice->phase == USB_CHOICE_TRYING_USB3) return try_usb3(choice, seen, now_ms);
   if (choice->phase == USB_CHOICE_DECIDED || !seen->usb2_host) return USB_CHOICE_STAY;
-  // WHY: Try USB 3 again: a PC that was still starting at power-up would otherwise keep analyzer on USB 2.
   choice->phase = USB_CHOICE_TRYING_USB3;
   choice->since_ms = now_ms;
   choice->usb2_host_was_seen = 1;

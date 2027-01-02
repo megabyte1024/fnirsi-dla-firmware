@@ -4,8 +4,9 @@
 
 `timescale 1 ns / 1 ps
 
-module bank_pll (
+module input_pll (
     input  wire clk_in,
+    input  wire hold,
     output wire clk_out,
     output wire locked
 );
@@ -17,6 +18,7 @@ module bank_pll (
       .STATIC_RATIO0(2),
       .STATIC_DUTY0(2),
       .STATIC_DUTYF(10),
+      .CLKOUT0_SYN_EN("TRUE"),
       .INTERNAL_FB("ENABLE"),
       .EXTERNAL_FB("DISABLE"),
       .SIM_DEVICE("PGL22G"),
@@ -62,7 +64,7 @@ module bank_pll (
       .CPHASE3(10'd0),
       .CPHASE4(10'd0),
       .CPHASEF(10'd0),
-      .CLKOUT0_SYN(1'b0),
+      .CLKOUT0_SYN(hold),
       .CLKOUT0_EXT_SYN(1'b0),
       .CLKOUT1_SYN(1'b0),
       .CLKOUT2_SYN(1'b0),

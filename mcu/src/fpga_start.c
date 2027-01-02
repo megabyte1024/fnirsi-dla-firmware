@@ -68,7 +68,6 @@ static void await_design(const struct FpgaPort* port, uint16_t design) {
 void fpga_start_before_usb(const struct FpgaPort* port, uint16_t design) {
   fpga_link_init();
   await_design(port, design);
-  // WHY: Unplugged after a capture, inputs read a constant 1 until a loaded FPGA idles and loses its supply.
   wait_feeding_watchdog(kIdleBeforeReloadMs, NULL);
   fpga_link_reload_fpga();
   await_design(port, design);

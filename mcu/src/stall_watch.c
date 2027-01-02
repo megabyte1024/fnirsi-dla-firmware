@@ -8,7 +8,9 @@
 
 int stall_watch_due(struct StallWatch* watch, uint32_t limit_ticks, int armed, uint32_t transfers,
                     uint32_t now_ticks) {
-  if (!armed || transfers != watch->transfers) {
+  const int new_wait = !armed || !watch->armed || transfers != watch->transfers;
+  watch->armed = armed;
+  if (new_wait) {
     watch->transfers = transfers;
     watch->since_ticks = now_ticks;
     return 0;

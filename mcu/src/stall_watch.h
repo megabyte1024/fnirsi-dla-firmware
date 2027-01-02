@@ -13,6 +13,7 @@
 struct StallWatch {
   uint32_t transfers;
   uint32_t since_ticks;
+  int armed;
 };
 
 int stall_watch_due(struct StallWatch* watch, uint32_t limit_ticks, int armed, uint32_t transfers,

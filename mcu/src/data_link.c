@@ -26,6 +26,7 @@
 #define BLACKBOX_TWO_BLOCKS 0x69u
 
 enum { kResumeNone = 0, kResumeAsked = 1, kResumeRewound = 2, kResumeAnswered = 3 };
+enum { kReceiveAtOnce = 0, kReceiveWaits = 1, kReceiveIsDue = 2 };
 
 static alignas(16) uint8_t ring[DATA_RING_STORAGE_BYTES] __attribute__((section(".dmadata")));
 
@@ -43,6 +44,7 @@ static uint32_t transfers;
 static uint32_t partial_takes;
 static uint8_t fast_ready;
 static uint32_t fast_address;
+static uint8_t receive_turn;
 static uint8_t fault_logged;
 static uint32_t last_data_ms;
 static uint32_t transfers_seen;
@@ -84,12 +86,25 @@ static void offer_next(void) {
   }
 }
 
+static void let_receive(void) {
+  if (receive_turn != kReceiveWaits) return;
+  receive_turn = kReceiveIsDue;
+  interrupts_enable_hspi();
+}
+
 static void sample_done(uint8_t packets_left);
 
 static void hold(void) {
   data_path_hold(&path);
   fast_ready = 0;
   usb_sample_reset(sample_done);
+  let_receive();
+}
+
+static void burst_over(uint8_t packets_left) {
+  last_take_ticks = R32_STK_CNTL;
+  data_path_taken(&path, packets_left);
+  let_receive();
 }
 
 static void hold_while_usb_unconfigured(void) {
@@ -105,8 +120,7 @@ int data_link_fast(uint32_t* address) {
 void data_link_fast_taken(void) {
   struct DataTransfer transfer;
   fast_ready = 0;
-  last_take_ticks = R32_STK_CNTL;
-  data_path_taken(&path, 0);
+  burst_over(0);
   if (data_path_next(&path, &transfer)) {
     ++transfers;
     plan_fast();
@@ -148,8 +162,7 @@ static void sample_done(uint8_t packets_left) {
     return;
   }
   if (packets_left != 0) ++partial_takes;
-  last_take_ticks = R32_STK_CNTL;
-  data_path_taken(&path, packets_left);
+  burst_over(packets_left);
   offer_next();
   advance();
 }
@@ -212,26 +225,23 @@ static void receive(void) {
   last_length1 = R16_HSPI_RX_LEN1;
   const uint8_t arrived = (uint8_t)((sequence - last_sequence) & RX_SEQUENCE_MASK);
   last_sequence = sequence;
-  if ((status & kHspiStatusErrors) != 0) {
-    ++status_errors;
-    if (first_bad_status == 0) first_bad_status = status;
-    ++blocks;
-    data_path_fault(&path, DATA_FAULT_RECEIVE);
-    return;
-  }
-  if (arrived == 0u) return;
-  if (arrived != 1u) ++sequence_mismatches;
+  if (arrived > 1u) ++sequence_mismatches;
   if (arrived > DATA_BLOCKS_IN_FLIGHT) {
     ++blocks;
     data_path_fault(&path, DATA_FAULT_LOST_BLOCK);
     return;
   }
-  if (arrived == DATA_BLOCKS_IN_FLIGHT) blackbox_log(BLACKBOX_TWO_BLOCKS, path.next_block);
+  if (arrived == DATA_BLOCKS_IN_FLIGHT) blackbox_repeat(BLACKBOX_TWO_BLOCKS);
   uint8_t taken = 0;
   while (taken < arrived && take_block()) ++taken;
+  if ((status & kHspiStatusErrors) == 0) return;
+  ++status_errors;
+  if (first_bad_status == 0) first_bad_status = status;
+  ++blocks;
+  data_path_fault(&path, DATA_FAULT_RECEIVE);
 }
 
-void data_link_interrupt(void) {
+void data_link_serve_receive(void) {
   if (!running) {
     R8_HSPI_INT_FLAG = kHspiFlagReceiveDone | kHspiFlagFifoOverflow;
     return;
@@ -242,6 +252,16 @@ void data_link_interrupt(void) {
   }
   if ((R8_HSPI_INT_FLAG & kHspiFlagReceiveDone) != 0) receive();
   advance();
+}
+
+void data_link_interrupt(void) {
+  if (fast_ready && receive_turn != kReceiveIsDue) {
+    receive_turn = kReceiveWaits;
+    interrupts_disable_hspi();
+    return;
+  }
+  receive_turn = kReceiveAtOnce;
+  data_link_serve_receive();
 }
 
 void data_link_status(uint8_t* bytes) {
@@ -400,12 +420,12 @@ static void end_capture_of_quiet_fpga(uint32_t now_ms) {
     return;
   }
   if (now_ms - quiet_since_ms < DATA_FPGA_QUIET_MS) return;
-  // WHY: The read takes the place of a block in the MCU's receive buffers, so the capture has to end in any case.
   data_path_fault(&path, reason_fpga_is_quiet());
   advance();
 }
 
 void data_link_poll(uint32_t now_ms) {
+  let_receive();
   if (resume_phase == kResumeAsked) {
     begin_resume(now_ms);
   } else if (resume_phase == kResumeRewound) {

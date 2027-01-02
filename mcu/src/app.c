@@ -148,12 +148,19 @@ static int vendor_command(uint8_t request, uint16_t value, uint16_t index) {
 
 static const struct UsbHandlers usb_handlers = {.command = handle, .vendor = vendor, .vendor_command = vendor_command};
 
+static int samples_quiet(void) {
+  interrupts_off();
+  const int quiet = data_link_quiet();
+  interrupts_on();
+  return quiet;
+}
+
 static void usb_drop_and_return(uint32_t milliseconds) {
   wait_feeding_watchdog(kUsbDropReplySettleMs, NULL);
   interrupts_off();
   data_link_hold();
   interrupts_on();
-  wait_feeding_watchdog(kUsbDropQuietMs, data_link_quiet);
+  wait_feeding_watchdog(kUsbDropQuietMs, samples_quiet);
   uart_write("app: USB drop\r\n");
   blackbox_log(kBlackboxUsbDropBegin, milliseconds);
   interrupts_off();
@@ -230,8 +237,7 @@ int main(void) {
   uint32_t served_ms = clock_advance();
   for (;;) {
     const uint32_t now_ms = clock_advance();
-    // WHY: Each round holds interrupts off, and USB 2 loses throughput while a sent packet waits for its interrupt.
-    if (usb_generation() == USB_GENERATION_2 && now_ms == served_ms) continue;
+    if (now_ms == served_ms) continue;
     served_ms = now_ms;
     choose_usb(&usb_choice, now_ms);
     interrupts_off();
