@@ -12,7 +12,6 @@ module capture_core #(
     input  wire         enable,
     input  wire [3:0]   rate_code,
     input  wire [2:0]   lanes_log2,
-    input  wire [9:0]   sample_phase,
     input  wire [16*CHANNEL_BITS-1:0] slot_channels,
     input  wire [CHANNELS*8-1:0] samples,
     output reg  [31:0]  word = 32'd0,
@@ -25,12 +24,10 @@ module capture_core #(
   localparam integer HISTORY = 7;
 
   reg  [9:0]   spacing = 10'd0;
-  reg  [9:0]   phase = 10'd0;
   reg          every_sample = 1'b0;
   reg          one_word_apart = 1'b0;
   reg          two_picks_possible = 1'b0;
   reg  [9:0]   step_after_pick = 10'd0;
-  reg  [2:0]   first_pick_start = 3'd0;
   reg  [2:0]   second_pick_start = 3'd0;
   reg  [CHANNELS*8-1:0] samples_q = {CHANNELS*8{1'b0}};
   reg  [9:0]   until = 10'd0;
@@ -53,7 +50,7 @@ module capture_core #(
   wire [31:0]  partial_joined = {8'd0, partial} | (lane_bytes << (partial_bytes * 8));
   wire         first_pick = until < 10'd8;
   wire         second_pick = two_picks_possible && until <= 10'd2;
-  wire [2:0]   first_pick_at = first_pick_start | (one_word_apart ? until[2:0] : 3'd0);
+  wire [2:0]   first_pick_at = one_word_apart ? until[2:0] : 3'd0;
   wire [2:0]   second_pick_at = one_word_apart ? until[2:0] + 3'd5 : second_pick_start;
   wire [3:0]   collected_total = {1'b0, collected_count} + picked_count;
   wire         last_two_picks_fit = collected_count != 3'd7;
@@ -74,9 +71,7 @@ module capture_core #(
       wire [7:0]  newer = picked[lane*8 +: 8];
       wire [HISTORY-1:0] earlier = history[lane*HISTORY +: HISTORY];
 
-      assign picks[lane*8 +: 8] = {now[7:4],
-                                   every_sample ? now[3] : first_pick_start[0] ? now[7] : now[6],
-                                   every_sample ? now[2] : first_pick_start[0] ? now[5] : now[4],
+      assign picks[lane*8 +: 8] = {now[7:4], every_sample ? now[3] : now[6], every_sample ? now[2] : now[4],
                                    now[second_pick_at], now[first_pick_at]};
       assign history_next[lane*HISTORY +: HISTORY] =
           picked_count[2] ? {newer[3:0], earlier[6:4]} :
@@ -120,13 +115,11 @@ module capture_core #(
       default: spacing <= 10'd0;
     endcase
     rate_supported <= spacing != 10'd0 && {5'd0, lanes} <= {spacing, 1'b0};
-    phase <= sample_phase < spacing ? sample_phase : 10'd0;
     every_sample <= spacing == 10'd1;
     one_word_apart <= spacing > 10'd4;
     two_picks_possible <= spacing == 10'd5;
     step_after_pick <= spacing - 10'd8;
-    first_pick_start <= spacing == 10'd2 ? {2'd0, phase[0]} : spacing == 10'd4 ? {1'b0, phase[1:0]} : 3'd0;
-    second_pick_start <= spacing == 10'd1 ? 3'd1 : spacing == 10'd2 ? {2'd1, phase[0]} : {1'b1, phase[1:0]};
+    second_pick_start <= spacing == 10'd1 ? 3'd1 : spacing == 10'd2 ? 3'd2 : 3'd4;
 
     samples_q <= samples;
     word_valid <= 1'b0;
@@ -140,7 +133,7 @@ module capture_core #(
     if (collected_total[3]) group <= completed;
 
     if (!enable || !rate_supported) begin
-      until <= phase;
+      until <= 10'd0;
       picked_count <= 4'd0;
       collected_count <= 3'd0;
       group_word <= 3'd0;

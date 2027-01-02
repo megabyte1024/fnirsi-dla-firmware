@@ -99,8 +99,7 @@ bootloader is available for tests now.
 ## Before you start
 
 - **DLA-32 Plus:** firmware 0.91 was tested on one over USB 3: all 32 inputs and all fast modes, no wrong samples. Newer
-  versions have the same FPGA firmware, but their MCU firmware has **not been tested** on a DLA-32 Plus, and neither has
-  bitoscope.
+  MCU firmware and FPGA firmware have **not been tested** on a DLA-32 Plus, and neither has bitoscope.
 - **DLA-32 Plus:** script `dla_flash.py` and project bootloader have **never been tried** on a DLA-32 Plus. The one
   DLA-32 Plus that ran this firmware got it through another bootloader. If you try them, be ready to install
   project bootloader with case open (see "Optional: project bootloader with case open").
@@ -321,7 +320,7 @@ A ready file from a release holds both parts and is installed in one step. For D
 in place of `VERSION`:
 
 ```
-python tools/dla_flash.py full dla16_VERSION_fpga_16010.bin
+python tools/dla_flash.py full dla16_VERSION_fpga_16011.bin
 ```
 
 The script refuses a firmware file that is incomplete, for example after a broken download, and a file that is no

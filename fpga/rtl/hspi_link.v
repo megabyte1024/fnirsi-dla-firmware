@@ -28,20 +28,7 @@ module hspi_link (
     output wire        stream_take,
     output reg         stream_block_sent = 1'b0,
     output reg         stream_flag_sent = 1'b0,
-    output reg         stream_fault = 1'b0,
-    output reg  [15:0] stream_blocks = 16'd0,
-    output reg  [15:0] blocks_sent = 16'd0,
-    output reg  [15:0] stray_acks = 16'd0,
-    output wire        link_idle,
-    output reg  [15:0] good_packets = 16'd0,
-    output reg  [15:0] bad_packets = 16'd0,
-    output reg  [2:0]  bad_words = 3'd0,
-    output reg  [31:0] bad_last_word = 32'd0,
-    output reg  [31:0] bad_header = 32'd0,
-    output reg  [31:0] bad_payload = 32'd0,
-    output reg  [7:0]  bad_window_words = 8'd0,
-    output reg  [31:0] bad_third = 32'd0,
-    output reg  [31:0] bad_fourth = 32'd0
+    output reg         stream_fault = 1'b0
 );
 
   localparam [4:0] IDLE = 5'd0, RECEIVE = 5'd1, CHECK = 5'd2, ACK_REQUEST = 5'd3, ACK_WORD = 5'd4, ACK_END = 5'd5,
@@ -80,12 +67,9 @@ module hspi_link (
   reg [31:0] tx_crc = CRC_START;
   reg [31:0] tx_word /* synthesis syn_preserve = 1 */ = 32'd0;
   reg [31:0] previous = 32'd0;
-  reg [31:0] header = 32'd0;
+  reg        read_asked = 1'b0;
   reg [31:0] payload = 32'd0;
   reg [1:0]  words = 2'd0;
-  reg [7:0]  window_words = 8'd0;
-  reg [31:0] third = 32'd0;
-  reg [31:0] fourth = 32'd0;
   reg        too_long = 1'b0;
   reg        read_pending = 1'b0;
   reg        reply_unacknowledged = 1'b0;
@@ -109,7 +93,6 @@ module hspi_link (
                                 take_now ? stream_word : 32'd0;
 
   assign stream_take = take_now;
-  assign link_idle = state == IDLE && !block_unacknowledged;
 
   always @(posedge clk) begin
     request_q <= mcu_request;
@@ -131,7 +114,6 @@ module hspi_link (
       IDLE: begin
         crc <= CRC_START;
         words <= 2'd0;
-        window_words <= 8'd0;
         too_long <= 1'b0;
         if (request_q) begin
           fpga_ready <= 1'b1;
@@ -150,12 +132,9 @@ module hspi_link (
 
       RECEIVE: begin
         if (valid_q) begin
-          if (window_words != 8'hFF) window_words <= window_words + 8'd1;
-          if (window_words == 8'd2) third <= bus_q;
-          if (window_words == 8'd3) fourth <= bus_q;
           if (words != 2'd0) crc <= crc_next(crc, previous);
           previous <= bus_q;
-          if (words == 2'd0) header <= bus_q;
+          if (words == 2'd0) read_asked <= bus_q[0];
           if (words == 2'd1) payload <= bus_q;
           if (words == WORDS_REGISTER) too_long <= 1'b1;
           else words <= words + 2'd1;
@@ -178,20 +157,16 @@ module hspi_link (
             block_unacknowledged <= 1'b0;
             block_sequence <= block_sequence + 4'd1;
             ack_wait <= 20'd0;
-            stream_blocks <= stream_blocks + 16'd1;
           end else if (reply_unacknowledged) begin
             reply_unacknowledged <= 1'b0;
             sequence <= sequence + 4'd1;
-          end else begin
-            stray_acks <= stray_acks + 16'd1;
           end
           state <= IDLE;
         end else if (register_received) begin
-          good_packets <= good_packets + 16'd1;
           access_register <= payload[31:16];
           write_value <= payload[15:0];
-          read_pending <= header[0];
-          write_strobe <= !header[0];
+          read_pending <= read_asked;
+          write_strobe <= !read_asked;
           if (reply_unacknowledged) begin
             reply_unacknowledged <= 1'b0;
             sequence <= 4'd0;
@@ -199,14 +174,6 @@ module hspi_link (
           fpga_request <= 1'b1;
           state <= ACK_REQUEST;
         end else begin
-          bad_packets <= bad_packets + 16'd1;
-          bad_words <= {too_long, words};
-          bad_last_word <= previous;
-          bad_header <= header;
-          bad_payload <= payload;
-          bad_window_words <= window_words;
-          bad_third <= third;
-          bad_fourth <= fourth;
           state <= IDLE;
         end
       end
@@ -335,7 +302,6 @@ module hspi_link (
         fpga_request <= 1'b0;
         block_unacknowledged <= 1'b1;
         stream_block_sent <= 1'b1;
-        blocks_sent <= blocks_sent + 16'd1;
         stream_flag_sent <= block_flagged;
         ack_wait <= 20'd0;
         state <= SEND_RELEASE;

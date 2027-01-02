@@ -21,10 +21,6 @@ TOP_MODULE = "dla_top"
 PLACEMENT_SEEDS = (3, 4, 2, None, 7, 6, 8, 5)
 TIMING_MET = "All Constraints Met."
 TIMING_VIOLATED = "Slack (VIOLATED)"
-GRAY_POINTER_BUSES = (("u_fifo/write_gray", "u_fifo/write_gray_sync0"), ("u_fifo/read_gray", "u_fifo/read_gray_sync0"),
-                      ("u_queue/write_gray", "u_queue/write_gray_sync0"),
-                      ("u_queue/read_gray", "u_queue/read_gray_sync0"))
-GRAY_POINTER_SPREAD_LIMIT_PS = 2500
 MCU_CLOCK_PERIOD_PS = 8333
 MCU_LINE_MARGIN_LIMIT_PS = 2000
 MCU_LINES_OUT = tuple(f"hspi_data[{bit}]" for bit in range(32)) + ("hspi_valid_out",)
@@ -38,16 +34,17 @@ STALLED_SEEDS_TO_GIVE_UP = 4
 UNROUTED_2022 = r"Unrouted nets (\d+) at the end of iteration (\d+)\."
 UNROUTED_2024 = r"Unrouted (?:general )?nets at iteration (\d+) \([^)\n]*\): (\d+)(?=[(\n])"
 UNROUTED = re.compile(f"{UNROUTED_2022}|{UNROUTED_2024}")
-FLOP = re.compile(r"V_FFSYN\b[^\n]*\n(?:[^\n]*\n)*?\s*\\(\S+)\s*\(\s*\n((?:\s*\.[A-Z]+ \([^\n]*\n)+)")
-FLOP_PIN = re.compile(r"\.([A-Z]+) \((.*?)\s*\)\s*[,)]")
-PASS_THROUGH = re.compile(r"V_MUX2 \\(\S+)\s*\(\s*\n((?:\s*\.[A-Z0-9]+ \([^\n]*\n)+)")
 MCU_PAD_PREFIX = "hspi_"
 MCU_CLOCK_OUT = "hspi_clk_out"
 MCU_CLOCK_IN = "hspi_clk_in"
 ANY_CELL = re.compile(r"\n(?:\(\*[^\n]*?\*\))?    (V_\w+)\s[^;]*?\\(\S+)\s+\(\s*\n((?:\s*\.\w+ \([^\n]*\n)+)")
 ANY_CELL_PIN = re.compile(r"\.(\w+) \((.*?)\s*\)\s*[,)]")
 ANY_CELL_DELAY = re.compile(r"\( ((?:PORT|IOPATH) \S+(?: \S+)?) \((\d+)\) \((\d+)\) \)")
-PASS_THROUGH_PIN = re.compile(r"\.([A-Z0-9]+) \((.*?)\s*\)\s*[,)]")
+BLOCKS_IN_ONE_SITE = ("DDRC", "DDRPHY")
+BLOCK_PIN = re.compile(r"^\s*\.(\w+) \((.*?)\)(?:,|\);)$", re.MULTILINE)
+CONSTANT_NET = re.compile(r"\d+'[bh][0-9A-Fa-fxz]+|_GND\d*|_VCC\d*")
+CONSTANT_TABLE = re.compile(r"V_LUT5\s+#\( \.INIT\(32'h(?:0{8}|F{8})\)\)[^;]*?\.Y \((.*?)\s*\),")
+TABLE_VALUE = re.compile(r"\.INIT\(32'h([0-9A-Fa-f]{8})\)")
 
 
 @dataclass(frozen=True)
@@ -62,80 +59,8 @@ MODELS = {16: Model("dla16", "build-fpga"),
           32: Model("dla32", "build-fpga-32", " -defined_parameters {CHANNELS 32}", 400)}
 
 
-def pass_throughs_by_select(sim_text: str):
-    by_select = {}
-    for match in PASS_THROUGH.finditer(sim_text):
-        pins = dict(PASS_THROUGH_PIN.findall(match.group(2)))
-        by_select.setdefault(pins.get("SEL", ""), []).append((match.group(1), pins.get("Z", "")))
-    return by_select
-
-
-def flops_by_pin(sim_text: str):
-    by_output, by_input = {}, {}
-    for match in FLOP.finditer(sim_text):
-        pins = dict(FLOP_PIN.findall(match.group(2)))
-        by_output[pins.get("Q", "")] = (match.group(1), pins)
-        by_input.setdefault(pins.get("D", ""), []).append((match.group(1), pins))
-    return by_output, by_input
-
-
 def netlist_name(sdf_name: str) -> str:
     return re.sub(r"\\(.)", r"\1", sdf_name)
-
-
-def sdf_delays(sdf_text: str):
-    cells = {}
-    for body in sdf_text.split("( CELL")[1:]:
-        instance = re.search(r"\( INSTANCE (\S+) \)", body)
-        if instance is None:
-            continue
-        ports = {port: int(delay) for port, delay in re.findall(r"PORT (\w+) \((\d+)\)", body)}
-        clock_to_output = re.search(r"IOPATH CK Q \((\d+)\)", body)
-        select_to_output = re.search(r"IOPATH SEL Z \((\d+)\)", body)
-        if select_to_output:
-            ports["SEL to Z"] = int(select_to_output.group(1))
-        cells[netlist_name(instance.group(1))] = (ports, int(clock_to_output.group(1)) if clock_to_output else 0)
-    return cells
-
-
-def sync_flops_reached(net: str, sync_bus: str, by_input: dict, pass_throughs: dict, cells: dict):
-    reached = [(name, 0) for name, pins in by_input.get(net, []) if pins.get("Q", "").startswith(f"\\{sync_bus} ")]
-    for mux, output in pass_throughs.get(net, []):
-        if mux not in cells or "SEL" not in cells[mux][0] or "SEL to Z" not in cells[mux][0]:
-            continue
-        through = cells[mux][0]["SEL"] + cells[mux][0]["SEL to Z"]
-        reached += [(name, through) for name, pins in by_input.get(output, [])
-                    if pins.get("Q", "").startswith(f"\\{sync_bus} ")]
-    return reached
-
-
-def gray_pointer_spreads(sim_text: str, sdf_text: str) -> dict:
-    by_output, by_input = flops_by_pin(sim_text)
-    pass_throughs = pass_throughs_by_select(sim_text)
-    cells = sdf_delays(sdf_text)
-    spreads = {}
-    for source_bus, sync_bus in GRAY_POINTER_BUSES:
-        arrivals = []
-        bit = 0
-        while f"\\{source_bus} [{bit}]" in by_output:
-            net = f"\\{source_bus} [{bit}]"
-            source, _ = by_output[net]
-            syncs = sync_flops_reached(net, sync_bus, by_input, pass_throughs, cells)
-            if len(syncs) != 1 or source not in cells or syncs[0][0] not in cells:
-                raise ValueError("routed design cannot be checked; no image written")
-            source_ports, clock_to_output = cells[source]
-            sync, through = syncs[0]
-            sync_ports, _ = cells[sync]
-            arrivals.append(source_ports["CK"] + clock_to_output + through + sync_ports["D"] - sync_ports["CK"])
-            bit += 1
-        if len(arrivals) < 2:
-            raise ValueError("routed design cannot be checked; no image written")
-        spreads[source_bus] = max(arrivals) - min(arrivals)
-    return spreads
-
-
-def gray_pointers_safe(sim_text: str, sdf_text: str) -> bool:
-    return max(gray_pointer_spreads(sim_text, sdf_text).values()) <= GRAY_POINTER_SPREAD_LIMIT_PS
 
 
 def cells_by_output(sim_text: str) -> dict:
@@ -237,6 +162,55 @@ def input_bank_clocks(sim_text: str, sdf_text: str) -> tuple:
 def input_banks_start_together(sim_text: str, sdf_text: str) -> bool:
     plls, skew = input_bank_clocks(sim_text, sdf_text)
     return plls == 1 and skew <= INPUT_BANK_SKEW_LIMIT_PS
+
+
+def block_pins(netlist: str, kind: str) -> dict | None:
+    start = re.search(rf"^    (?:GTP|V)_{kind}\b", netlist, re.MULTILINE)
+    if start is None:
+        return None
+    end = netlist.index(");\n", start.end()) + 3
+    return {pin: [net.strip() for net in nets.strip("{}").split(",")]
+            for pin, nets in BLOCK_PIN.findall(netlist[start.end():end])}
+
+
+def lost_block_pins(synthesized_text: str, sim_text: str) -> list:
+    constant_nets = set(CONSTANT_TABLE.findall(sim_text))
+
+    def is_constant(net):
+        return net in constant_nets or CONSTANT_NET.fullmatch(net) is not None
+
+    lost = []
+    for kind in BLOCKS_IN_ONE_SITE:
+        before, after = block_pins(synthesized_text, kind), block_pins(sim_text, kind)
+        if (before is None) != (after is None):
+            raise ValueError("routed design cannot be checked; no image written")
+        for pin, nets in (before or {}).items():
+            routed = after.get(pin, [""])
+            wired = [not CONSTANT_NET.fullmatch(net) and net != "" for net in nets]
+            constant = [is_constant(net) for net in routed]
+            if (any(was_wired and now_constant for was_wired, now_constant in zip(wired, constant))
+                    if len(wired) == len(constant) else any(wired) and all(constant)):
+                lost.append(f"{kind}.{pin}")
+    return lost
+
+
+def open_inputs(sim_text: str) -> list:
+    found = []
+    for match in ANY_CELL.finditer(sim_text):
+        kind, instance, pins = match.group(1), match.group(2), dict(ANY_CELL_PIN.findall(match.group(3)))
+        if kind.startswith("V_FF") and pins.get("D") == "":
+            found.append(instance)
+        value = TABLE_VALUE.search(match.group(0)) if kind in ("V_LUT5", "V_LUT5M") else None
+        for number in range(5) if value else ():
+            table = int(value.group(1), 16)
+            if pins.get(f"I{number}") == "" and any((table >> at ^ table >> (at ^ 1 << number)) & 1 for at in range(32)):
+                found.append(instance)
+                break
+    return found
+
+
+def lost_signals(synthesized_text: str, sim_text: str) -> list:
+    return lost_block_pins(synthesized_text, sim_text) + open_inputs(sim_text)
 
 
 def design_id(top_text: str, model: Model) -> str:
@@ -376,15 +350,18 @@ def seed_runner(fpga: Path, model: Model, out: Path, pds_bin: Path):
         report_text = report.read_text(errors="replace") if report.is_file() else ""
         if not timing_met(report_text):
             return "timing missed"
-        netlist = work / "generate_netlist"
-        sim_text = (netlist / f"{TOP_MODULE}_sim.v").read_text(encoding="latin-1")
-        sdf_text = (netlist / f"{TOP_MODULE}_sta.sdf").read_text(encoding="latin-1")
+        synthesized_text, sim_text, sdf_text = ((work / name).read_text(encoding="latin-1") for name in (
+            f"synthesize/{TOP_MODULE}_syn.vm", f"generate_netlist/{TOP_MODULE}_sim.v", f"generate_netlist/{TOP_MODULE}_sta.sdf"))
         try:
-            if (not gray_pointers_safe(sim_text, sdf_text) or not mcu_lines_safe(sim_text, sdf_text) or
-                    not input_banks_start_together(sim_text, sdf_text)):
+            lost = lost_signals(synthesized_text, sim_text)
+            if not mcu_lines_safe(sim_text, sdf_text) or not input_banks_start_together(sim_text, sdf_text):
                 return "timing missed"
         except ValueError:
             return "timing missed"
+        if lost:
+            with log.open("a") as output:
+                output.write(f"\nlost between synthesis and routing: {', '.join(lost)}\n")
+            return "build failed"
         return "timing met"
 
     def stop_seeds(seeds):

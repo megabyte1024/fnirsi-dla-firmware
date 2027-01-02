@@ -5,7 +5,8 @@
 `timescale 1 ns / 1 ps
 
 module dla_top #(
-    parameter integer CHANNELS = 16
+    parameter integer CHANNELS = 16,
+    parameter integer RING_BLOCKS = 131072
 ) (
     input  wire        clk_50m_in,
     input  wire        hspi_clk_in,
@@ -44,8 +45,8 @@ module dla_top #(
 );
 
   localparam integer CHANNEL_BITS = CHANNELS == 32 ? 5 : 4;
-  localparam [15:0] DESIGN_ID_DLA16 = 16'd16010;
-  localparam [15:0] DESIGN_ID_DLA32 = 16'd32010;
+  localparam [15:0] DESIGN_ID_DLA16 = 16'd16011;
+  localparam [15:0] DESIGN_ID_DLA32 = 16'd32011;
   localparam [15:0] DESIGN_ID = CHANNELS == 32 ? DESIGN_ID_DLA32 : DESIGN_ID_DLA16;
   localparam [79:0] INPUTS_IN_ORDER = CHANNELS == 32 ? 80'h7B9A_C5A9_2839_8A41_8820 : 80'hFEDC_BA98_7654_3210;
   localparam [15:0] REG_RATE = 16'h000A;
@@ -55,40 +56,21 @@ module dla_top #(
   localparam [15:0] REG_CHANNEL_ORDER_LAST = 16'h0021;
   localparam [15:0] REG_LIGHT = 16'h0042;
   localparam [15:0] REG_ARM = 16'h0097;
-  localparam [7:0]  REG_RING_FIRST = 8'hB4;
-  localparam [7:0]  REG_RING_LAST = 8'hD7;
+  localparam [15:0] REG_MEMORY_STATE = 16'h00C0;
+  localparam [15:0] REG_REWIND_LOW = 16'h00C7;
+  localparam [15:0] REG_REWIND_HIGH = 16'h00C8;
+  localparam [15:0] REG_KEPT_BLOCKS = 16'h00D1;
   localparam [15:0] REG_ADC_ADDRESS = 16'h00D8;
   localparam [15:0] REG_ADC_VALUE = 16'h00D9;
-  localparam [15:0] REG_ADC_STATE = 16'h00DA;
-  localparam [15:0] REG_ADC_HIGHEST = 16'h00DB;
-  localparam [15:0] REG_ADC_LOWEST = 16'h00DC;
   localparam [15:0] REG_DESIGN_ID = 16'h00E1;
   localparam [15:0] REG_GLITCH_WIDTH = 16'h00E2;
   localparam [15:0] REG_UNFILTERED_INPUTS = 16'h00E3;
   localparam [15:0] REG_UNFILTERED_INPUTS_HIGH = 16'h00E4;
-  localparam [15:0] REG_SAMPLE_PHASE = 16'h00E6;
-  localparam [15:0] REG_BAD_WINDOW_WORDS = 16'h00E7;
-  localparam [15:0] REG_BAD_HEADER_LOW = 16'h00E8;
-  localparam [15:0] REG_BAD_HEADER_HIGH = 16'h00E9;
-  localparam [15:0] REG_BAD_PAYLOAD_LOW = 16'h00EA;
-  localparam [15:0] REG_BAD_PAYLOAD_HIGH = 16'h00EB;
-  localparam [15:0] REG_BAD_THIRD_LOW = 16'h00EC;
-  localparam [15:0] REG_BAD_THIRD_HIGH = 16'h00ED;
-  localparam [15:0] REG_BAD_FOURTH_LOW = 16'h00EE;
-  localparam [15:0] REG_BAD_FOURTH_HIGH = 16'h00EF;
-  localparam [15:0] REG_GOOD_PACKETS = 16'h00F0;
-  localparam [15:0] REG_BAD_PACKETS = 16'h00F1;
-  localparam [15:0] REG_BAD_WORDS = 16'h00F2;
-  localparam [15:0] REG_BAD_WORD_LOW = 16'h00F3;
-  localparam [15:0] REG_BAD_WORD_HIGH = 16'h00F4;
   localparam [15:0] REG_STREAM_STATE = 16'h00F5;
-  localparam [15:0] REG_STREAM_BLOCKS = 16'h00F6;
-  localparam [15:0] REG_BLOCKS_SENT = 16'h00F7;
-  localparam [15:0] REG_STRAY_ACKS = 16'h00F8;
   localparam [10:0] BLOCK_DATA_WORDS = 11'd1020;
   localparam [2:0]  BLOCKS_IN_FLIGHT = 3'd1;
   localparam [2:0]  LIGHT_RED = 3'b110;
-  localparam [7:0]  ADC_DIE_TEMPERATURE = 8'h18;
+  localparam [15:0] ADC_ADDRESS_OF_DIE_TEMPERATURE = 16'h0018;
   localparam integer PWM_COUNT = 6;
   localparam integer PWM_WORDS = PWM_COUNT * 4;
   localparam integer GENERATOR_COUNT = 4;
@@ -97,7 +79,6 @@ module dla_top #(
 
   wire        clk_200m;
   wire        clk_ref;
-  wire        clk_core;
   wire        pll_locked;
   wire        rclk;
   wire [CHANNELS*8-1:0] fast_samples;
@@ -109,110 +90,72 @@ module dla_top #(
   wire        write_strobe;
   wire [15:0] access_register;
   wire [15:0] write_value;
-  wire [15:0] good_packets;
-  wire [15:0] bad_packets;
-  wire [2:0]  bad_words;
-  wire [31:0] bad_last_word;
-  wire [31:0] bad_header;
-  wire [31:0] bad_payload;
-  wire [7:0]  bad_window_words;
-  wire [31:0] bad_third;
-  wire [31:0] bad_fourth;
   wire        stream_take;
   wire        stream_block_sent;
   wire        stream_flag_sent;
   wire        stream_fault;
-  wire [15:0] stream_blocks;
-  wire [15:0] blocks_sent;
-  wire [15:0] stray_acks;
-  wire        link_idle;
   wire        block_sent = stream_block_sent && !stream_flag_sent;
 
   wire [31:0] capture_word;
   wire        capture_word_valid;
   wire        capture_rate_supported;
   reg  [2:0]  capture_run_sync = 3'b000;
-  reg  [127:0] gathered_line = 128'd0;
-  reg         gathered_valid = 1'b0;
-  reg  [1:0]  gathered_count = 2'd0;
-
-  wire        queue_take;
-  wire        queue_reset;
-  wire [10:0] queue_level;
-  wire [127:0] queue_head;
-  wire        queue_overflow;
-  wire        fifo_reset;
-  wire        fifo_line_write;
-  wire [9:0]  fifo_line_address;
-  wire [127:0] fifo_line;
-  wire        fifo_commit;
-  wire [2:0]  fifo_read_block_at_write;
-  wire [31:0] fifo_word;
-  wire        fifo_block_available;
-  wire [2:0]  fifo_read_block;
-  wire        oldest_kept_toggle;
-  wire [31:0] oldest_kept_value;
-  wire        oldest_kept_ack;
-  wire        rewind_toggle;
-  wire [31:0] rewind_request;
-  wire        rewind_ack;
-  wire [2:0]  rewind_block;
-  wire        report_toggle;
-  wire [135:0] report;
-  wire        report_ack;
-  wire [4:0]  ring_flags;
-  wire [511:0] seen_lines;
-  wire [15:0] stray_words;
-  wire [3:0]  phy_events;
-  wire        reread_toggle;
-  wire [31:0] reread_number;
-  wire [15:0] reread_result;
-  wire        restart_toggle;
-  wire [7:0]  restarts;
-  wire [31:0] read_window;
-  wire        ring_run = ring_flags[4];
-  wire        skip_enable;
-  wire [2:0]  skip_target;
+  wire        capture_overflow;
+  wire        capturing;
+  wire        writer_busy;
+  wire        block_stored_toggle;
+  wire        block_freed_toggle;
+  wire        write_address_valid;
+  wire        write_address_ready;
+  wire [20:0] write_group;
+  wire        write_urgent;
+  wire        write_line_valid;
+  wire        write_line_ready;
+  wire        write_line_last;
+  wire [127:0] write_line;
+  wire        group_written;
+  wire        read_address_valid;
+  wire        read_address_ready;
+  wire [17:0] read_half_block;
+  wire        read_beat_valid;
+  wire [63:0] read_beat;
+  wire [6:0]  setting_index;
+  wire [44:0] setting;
+  wire        memory_ready;
+  wire        memory_failed;
+  wire [31:0] stream_word;
+  wire        block_available;
   wire        rewind_pending;
-  wire        memory_fault_seen;
-  wire [15:0] ring_read_value;
 
   reg         armed = 1'b0;
   reg         running = 1'b0;
   reg  [3:0]  rate_code = 4'd14;
   reg  [2:0]  lanes_log2 = 3'd4;
   reg  [16*CHANNEL_BITS-1:0] slot_channels = INPUTS_IN_ORDER[16*CHANNEL_BITS-1:0];
-  reg  [9:0]  sample_phase = 10'd0;
   reg  [9:0]  glitch_width = 10'd0;
   reg  [31:0] unfiltered_inputs = 32'd0;
   reg  [2:0]  credit_sync = 3'b000;
   reg  [2:0]  credits = BLOCKS_IN_FLIGHT;
   wire        credit_edge = credit_sync[2] ^ credit_sync[1];
+  reg  [15:0] kept_blocks = 16'd0;
+  reg  [15:0] rewind_low = 16'd0;
+  wire        rewind = write_strobe && access_register == REG_REWIND_HIGH;
+  reg  [1:0]  memory_ready_sync = 2'b00;
+  reg  [1:0]  memory_failed_sync = 2'b00;
+  reg         memory_lost = 1'b0;
   reg  [1:0]  overflow_sync = 2'b00;
   reg  [1:0]  fast_ready_sync = 2'b00;
   reg  [1:0]  rate_supported_sync = 2'b00;
   reg         overflow_seen = 1'b0;
   reg         flag_reported = 1'b0;
   reg         capture_broken = 1'b0;
-  reg         start_pulse = 1'b0;
-  wire        block_flagged = overflow_seen || memory_fault_seen;
+  wire        memory_fault = memory_failed_sync[1] || memory_lost;
+  wire        block_flagged = overflow_seen || memory_fault;
   wire [3:0]  order_index = access_register[3:0] - REG_CHANNEL_ORDER_FIRST[3:0];
 
-  reg  [7:0]  adc_address = ADC_DIE_TEMPERATURE;
-  reg  [7:0]  adc_address_read = ADC_DIE_TEMPERATURE /* synthesis syn_preserve = 1 */;
   wire [15:0] adc_value;
-  wire [14:0] adc_reads;
-  wire [15:0] adc_highest;
-  wire [15:0] adc_lowest;
-  wire        adc_over_temp;
   reg  [15:0] adc_value_sync1 = 16'd0;
   reg  [15:0] adc_value_sync2 = 16'd0;
-  reg  [15:0] adc_state_sync1 = 16'd0;
-  reg  [15:0] adc_state_sync2 = 16'd0;
-  reg  [15:0] adc_highest_sync1 = 16'd0;
-  reg  [15:0] adc_highest_sync2 = 16'd0;
-  reg  [15:0] adc_lowest_sync1 = 16'd0;
-  reg  [15:0] adc_lowest_sync2 = 16'd0;
 
   reg  [2:0]  light = LIGHT_RED;
   wire [2:0]  led_n;
@@ -238,7 +181,6 @@ module dla_top #(
   integer pwm_chunk;
   integer pwm_channel_number;
   integer pwm_word;
-  integer gathered_word;
   integer order_slot;
 
   function [5:0] pwm_word_index(input [15:0] register_number);
@@ -289,7 +231,6 @@ module dla_top #(
       .enable(capture_run_sync[2]),
       .rate_code(rate_code),
       .lanes_log2(lanes_log2),
-      .sample_phase(sample_phase),
       .slot_channels(slot_channels),
       .samples(filtered_samples),
       .word(capture_word),
@@ -297,140 +238,88 @@ module dla_top #(
       .rate_supported(capture_rate_supported)
   );
 
-  always @(posedge rclk) begin
-    capture_run_sync <= {capture_run_sync[1:0], ring_run && fast_ready};
-    gathered_valid <= 1'b0;
-    if (!capture_run_sync[2]) begin
-      gathered_count <= 2'd0;
-    end else if (capture_word_valid) begin
-      for (gathered_word = 0; gathered_word < 4; gathered_word = gathered_word + 1)
-        if (gathered_count == gathered_word[1:0]) gathered_line[gathered_word*32 +: 32] <= capture_word;
-      gathered_count <= gathered_count + 2'd1;
-      if (gathered_count == 2'd3) gathered_valid <= 1'b1;
-    end
-  end
+  always @(posedge rclk) capture_run_sync <= {capture_run_sync[1:0], capturing && fast_ready};
 
-  line_queue #(.LINE_BITS(10)) u_queue (
-      .write_clk(rclk),
-      .write_reset(!capture_run_sync[2]),
-      .write_valid(gathered_valid),
-      .write_data(gathered_line),
-      .overflow(queue_overflow),
-      .read_clk(clk_core),
-      .read_reset(queue_reset),
-      .read_take(queue_take),
-      .read_level(queue_level),
-      .read_head(queue_head)
+  ring_writer #(.RING_BLOCKS(RING_BLOCKS)) u_writer (
+      .clk(rclk),
+      .run(capture_run_sync[2]),
+      .busy(writer_busy),
+      .overflow(capture_overflow),
+      .word(capture_word),
+      .word_valid(capture_word_valid),
+      .block_stored_toggle(block_stored_toggle),
+      .block_freed_toggle(block_freed_toggle),
+      .address_valid(write_address_valid),
+      .address_ready(write_address_ready),
+      .address_group(write_group),
+      .urgent(write_urgent),
+      .line_valid(write_line_valid),
+      .line_ready(write_line_ready),
+      .line_last(write_line_last),
+      .line(write_line),
+      .group_written(group_written)
   );
 
-  memory_ring u_ring (
+  ddr3_settings u_settings (.clk(clk_ref), .index(setting_index), .setting(setting));
+
+  ddr3_memory u_memory (
       .clk_ref(clk_ref),
       .ref_locked(pll_locked),
-      .clk_core(clk_core),
-      .run_request(running),
-      .queue_level(queue_level),
-      .queue_head(queue_head),
-      .queue_take(queue_take),
-      .queue_reset(queue_reset),
-      .fifo_reset(fifo_reset),
-      .fifo_line_write(fifo_line_write),
-      .fifo_line_address(fifo_line_address),
-      .fifo_line(fifo_line),
-      .fifo_commit(fifo_commit),
-      .fifo_read_block(fifo_read_block_at_write),
-      .oldest_kept_toggle(oldest_kept_toggle),
-      .oldest_kept_value(oldest_kept_value),
-      .oldest_kept_ack(oldest_kept_ack),
-      .rewind_toggle(rewind_toggle),
-      .rewind_target(rewind_request),
-      .rewind_ack(rewind_ack),
-      .rewind_block(rewind_block),
-      .report_ack(report_ack),
-      .report_toggle(report_toggle),
-      .report(report),
-      .state_flags(ring_flags),
-      .seen_lines(seen_lines),
-      .stray_words(stray_words),
-      .phy_events(phy_events),
-      .reread_toggle(reread_toggle),
-      .reread_number(reread_number),
-      .reread_result(reread_result),
-      .restart_toggle(restart_toggle),
-      .restarts(restarts),
-      .read_window(read_window),
-      .ddr_reset_n(ddr_reset_n),
-      .ddr_cke(ddr_cke),
-      .ddr_ck_p(ddr_ck_p),
-      .ddr_ck_n(ddr_ck_n),
-      .ddr_cs_n(ddr_cs_n),
-      .ddr_ras_n(ddr_ras_n),
-      .ddr_cas_n(ddr_cas_n),
-      .ddr_we_n(ddr_we_n),
-      .ddr_odt(ddr_odt),
-      .ddr_ba(ddr_ba),
-      .ddr_addr(ddr_addr),
-      .ddr_dm(ddr_dm),
-      .ddr_dq(ddr_dq),
-      .ddr_dqs_p(ddr_dqs_p),
-      .ddr_dqs_n(ddr_dqs_n)
-  );
-
-  block_fifo u_fifo (
-      .write_clk(clk_core),
-      .write_reset(fifo_reset),
-      .line_write(fifo_line_write),
-      .line_address(fifo_line_address),
-      .line_data(fifo_line),
-      .commit(fifo_commit),
-      .read_block_at_write(fifo_read_block_at_write),
+      .setting_index(setting_index),
+      .setting(setting),
+      .register_done(),
+      .register_value(),
+      .ready(memory_ready),
+      .failed(memory_failed),
+      .status(),
+      .dll_step(),
+      .clk_io_address(),
+      .write_clk(rclk),
+      .write_address_valid(write_address_valid),
+      .write_address_ready(write_address_ready),
+      .write_group(write_group),
+      .write_urgent(write_urgent),
+      .write_valid(write_line_valid),
+      .write_ready(write_line_ready),
+      .write_last(write_line_last),
+      .write_line(write_line),
+      .group_written(group_written),
       .read_clk(hspi_clk_in),
-      .read_reset(!running),
-      .read_take(stream_take),
-      .block_done(block_sent),
-      .skip_enable(skip_enable),
-      .skip_target(skip_target),
-      .read_data(fifo_word),
-      .block_available(fifo_block_available),
-      .read_block_now(fifo_read_block)
+      .read_address_valid(read_address_valid),
+      .read_address_ready(read_address_ready),
+      .read_half_block(read_half_block),
+      .read_valid(read_beat_valid),
+      .read_last(),
+      .read_word(read_beat),
+      .ddr_reset_n(ddr_reset_n),
+      .ddr_ck_n(ddr_ck_n),
+      .ddr_dqs_n(ddr_dqs_n),
+      .pins({ddr_addr[15:8], ddr_cke, ddr_addr[7:0], ddr_dm[1], ddr_dq[15:11], ddr_dqs_p[1], ddr_dq[10:8], ddr_cs_n,
+             ddr_ras_n, ddr_cas_n, ddr_ba, ddr_we_n, ddr_odt, ddr_ck_p, ddr_dq[7:5], ddr_dqs_p[0], ddr_dq[4:0],
+             ddr_dm[0]})
   );
 
-  ring_positions u_positions (
+  ring_reader #(.RING_BLOCKS(RING_BLOCKS)) u_reader (
       .clk(hspi_clk_in),
-      .start(start_pulse),
       .running(running),
-      .write_strobe(write_strobe),
-      .access_register(access_register),
-      .write_value(write_value),
-      .read_address(read_address),
-      .read_value(ring_read_value),
-      .block_sent(block_sent),
-      .link_idle(link_idle),
-      .overflow(overflow_seen),
+      .memory_ready(memory_ready_sync[1]),
+      .writer_busy(writer_busy),
+      .capturing(capturing),
+      .block_stored_toggle(block_stored_toggle),
+      .block_freed_toggle(block_freed_toggle),
+      .kept_blocks(kept_blocks),
+      .rewind(rewind),
+      .rewind_target({write_value[1:0], rewind_low}),
       .rewind_pending(rewind_pending),
-      .memory_fault(memory_fault_seen),
-      .oldest_kept_toggle(oldest_kept_toggle),
-      .oldest_kept_value(oldest_kept_value),
-      .oldest_kept_ack(oldest_kept_ack),
-      .rewind_toggle(rewind_toggle),
-      .rewind_request(rewind_request),
-      .rewind_ack(rewind_ack),
-      .rewind_block(rewind_block),
-      .report_toggle(report_toggle),
-      .report(report),
-      .report_ack(report_ack),
-      .state_flags(ring_flags[3:0]),
-      .seen_lines(seen_lines),
-      .stray_words(stray_words),
-      .phy_events(phy_events),
-      .reread_toggle(reread_toggle),
-      .reread_number(reread_number),
-      .reread_result(reread_result),
-      .restart_toggle(restart_toggle),
-      .restarts(restarts),
-      .read_window(read_window),
-      .skip_enable(skip_enable),
-      .skip_target(skip_target),
-      .fifo_read_block(fifo_read_block)
+      .block_available(block_available),
+      .block_sent(block_sent),
+      .word_take(stream_take),
+      .word(stream_word),
+      .address_valid(read_address_valid),
+      .address_ready(read_address_ready),
+      .address_half_block(read_half_block),
+      .beat_valid(read_beat_valid),
+      .beat(read_beat)
   );
 
   genvar pwm_number;
@@ -474,15 +363,7 @@ module dla_top #(
       if (pwm_update_q[pwm_chunk]) pwm_active[pwm_chunk*64 +: 64] <= pwm_config[pwm_chunk*64 +: 64];
   end
 
-  adc_monitor u_adc_monitor (
-      .clk(clk_ref),
-      .address(adc_address),
-      .value(adc_value),
-      .reads(adc_reads),
-      .highest(adc_highest),
-      .lowest(adc_lowest),
-      .over_temp(adc_over_temp)
-  );
+  adc_monitor u_adc_monitor (.clk(clk_ref), .value(adc_value));
 
   led_light u_led (
       .clk(clk_ref),
@@ -520,38 +401,26 @@ module dla_top #(
       .write_value(write_value),
       .read_value(read_value),
       .stream_enable(running),
-      .stream_block_ready(credits != 3'd0 && !flag_reported &&
-                          (block_flagged || (fifo_block_available && !rewind_pending))),
+      .stream_block_ready(credits != 3'd0 && !flag_reported && (block_flagged || block_available)),
       .stream_block_flag(overflow_seen),
-      .stream_block_memory_flag(memory_fault_seen),
+      .stream_block_memory_flag(memory_fault),
       .stream_block_words(block_flagged ? 11'd0 : BLOCK_DATA_WORDS),
-      .stream_word(fifo_word),
+      .stream_word(stream_word),
       .stream_take(stream_take),
       .stream_block_sent(stream_block_sent),
       .stream_flag_sent(stream_flag_sent),
-      .stream_fault(stream_fault),
-      .stream_blocks(stream_blocks),
-      .blocks_sent(blocks_sent),
-      .stray_acks(stray_acks),
-      .link_idle(link_idle),
-      .good_packets(good_packets),
-      .bad_packets(bad_packets),
-      .bad_words(bad_words),
-      .bad_last_word(bad_last_word),
-      .bad_header(bad_header),
-      .bad_payload(bad_payload),
-      .bad_window_words(bad_window_words),
-      .bad_third(bad_third),
-      .bad_fourth(bad_fourth)
+      .stream_fault(stream_fault)
   );
 
   always @(posedge hspi_clk_in) begin
     credit_sync <= {credit_sync[1:0], mcu_credit_in};
-    overflow_sync <= {overflow_sync[0], queue_overflow};
-    start_pulse <= 1'b0;
+    overflow_sync <= {overflow_sync[0], capture_overflow};
+    memory_ready_sync <= {memory_ready_sync[0], memory_ready};
+    memory_failed_sync <= {memory_failed_sync[0], memory_failed};
     fast_ready_sync <= {fast_ready_sync[0], fast_ready};
     rate_supported_sync <= {rate_supported_sync[0], capture_rate_supported};
     if (overflow_sync[1] || capture_broken) overflow_seen <= 1'b1;
+    if (capturing && !memory_ready_sync[1]) memory_lost <= 1'b1;
     if (stream_flag_sent) flag_reported <= 1'b1;
     if (running && !fast_ready_sync[1]) capture_broken <= 1'b1;
     if (!running) credits <= BLOCKS_IN_FLIGHT;
@@ -560,12 +429,6 @@ module dla_top #(
 
     adc_value_sync1 <= adc_value;
     adc_value_sync2 <= adc_value_sync1;
-    adc_state_sync1 <= {adc_over_temp, adc_reads};
-    adc_state_sync2 <= adc_state_sync1;
-    adc_highest_sync1 <= adc_highest;
-    adc_highest_sync2 <= adc_highest_sync1;
-    adc_lowest_sync1 <= adc_lowest;
-    adc_lowest_sync2 <= adc_lowest_sync1;
 
     pwm_write <= write_strobe && pwm_register;
     pwm_write_index <= pwm_index_low;
@@ -581,15 +444,12 @@ module dla_top #(
     pwm_config_toggle <= pwm_config_toggle ^ pwm_config_complete;
 
     if (write_strobe) begin
-      if (access_register == REG_ADC_ADDRESS) begin
-        adc_address <= write_value[7:0];
-        adc_address_read <= write_value[7:0];
-      end
       if (access_register == REG_LIGHT) light <= write_value[2:0];
-      if (access_register == REG_SAMPLE_PHASE) sample_phase <= write_value[9:0];
       if (access_register == REG_GLITCH_WIDTH) glitch_width <= write_value[9:0];
       if (access_register == REG_UNFILTERED_INPUTS) unfiltered_inputs[15:0] <= write_value;
       if (access_register == REG_UNFILTERED_INPUTS_HIGH && CHANNELS == 32) unfiltered_inputs[31:16] <= write_value;
+      if (access_register == REG_KEPT_BLOCKS) kept_blocks <= write_value;
+      if (access_register == REG_REWIND_LOW) rewind_low <= write_value;
       if (access_register == REG_ARM && write_value[0]) armed <= 1'b1;
       if (access_register == REG_RATE) rate_code <= write_value[3:0];
       if (access_register == REG_CHANNEL_COUNT) begin
@@ -618,7 +478,6 @@ module dla_top #(
           overflow_seen <= 1'b0;
           capture_broken <= 1'b0;
           flag_reported <= 1'b0;
-          start_pulse <= 1'b1;
         end
       end
     end
@@ -626,38 +485,20 @@ module dla_top #(
     read_address <= access_register[7:0];
     read_page_zero <= access_register[15:8] == 8'd0;
     if (!read_page_zero) read_value <= 16'd0;
-    else if (read_address >= REG_RING_FIRST && read_address <= REG_RING_LAST) read_value <= ring_read_value;
     else case (read_address)
-      REG_ADC_ADDRESS[7:0]: read_value <= {8'd0, adc_address_read};
+      REG_MEMORY_STATE[7:0]: read_value <= {10'd0, rewind_pending, memory_lost, overflow_seen,
+                                            !memory_ready_sync[1] && !memory_failed_sync[1], memory_failed_sync[1],
+                                            memory_ready_sync[1]};
+      REG_KEPT_BLOCKS[7:0]: read_value <= kept_blocks;
+      REG_ADC_ADDRESS[7:0]: read_value <= ADC_ADDRESS_OF_DIE_TEMPERATURE;
       REG_ADC_VALUE[7:0]: read_value <= adc_value_sync2;
-      REG_ADC_STATE[7:0]: read_value <= adc_state_sync2;
-      REG_ADC_HIGHEST[7:0]: read_value <= adc_highest_sync2;
-      REG_ADC_LOWEST[7:0]: read_value <= adc_lowest_sync2;
       REG_DESIGN_ID[7:0]: read_value <= DESIGN_ID;
-      REG_SAMPLE_PHASE[7:0]: read_value <= {6'd0, sample_phase};
       REG_GLITCH_WIDTH[7:0]: read_value <= {6'd0, glitch_width};
       REG_UNFILTERED_INPUTS[7:0]: read_value <= unfiltered_inputs[15:0];
       REG_UNFILTERED_INPUTS_HIGH[7:0]: read_value <= unfiltered_inputs[31:16];
       REG_LIGHT[7:0]: read_value <= {13'd0, light};
-      REG_GOOD_PACKETS[7:0]: read_value <= good_packets;
-      REG_BAD_PACKETS[7:0]: read_value <= bad_packets;
-      REG_BAD_WORDS[7:0]: read_value <= {13'd0, bad_words};
-      REG_BAD_WORD_LOW[7:0]: read_value <= bad_last_word[15:0];
-      REG_BAD_WORD_HIGH[7:0]: read_value <= bad_last_word[31:16];
-      REG_BAD_HEADER_LOW[7:0]: read_value <= bad_header[15:0];
-      REG_BAD_HEADER_HIGH[7:0]: read_value <= bad_header[31:16];
-      REG_BAD_PAYLOAD_LOW[7:0]: read_value <= bad_payload[15:0];
-      REG_BAD_PAYLOAD_HIGH[7:0]: read_value <= bad_payload[31:16];
-      REG_BAD_WINDOW_WORDS[7:0]: read_value <= {8'd0, bad_window_words};
-      REG_BAD_THIRD_LOW[7:0]: read_value <= bad_third[15:0];
-      REG_BAD_THIRD_HIGH[7:0]: read_value <= bad_third[31:16];
-      REG_BAD_FOURTH_LOW[7:0]: read_value <= bad_fourth[15:0];
-      REG_BAD_FOURTH_HIGH[7:0]: read_value <= bad_fourth[31:16];
       REG_STREAM_STATE[7:0]: read_value <= {11'd0, overflow_seen, rate_supported_sync[1], capture_broken, stream_fault,
                                             running};
-      REG_STREAM_BLOCKS[7:0]: read_value <= stream_blocks;
-      REG_BLOCKS_SENT[7:0]: read_value <= blocks_sent;
-      REG_STRAY_ACKS[7:0]: read_value <= stray_acks;
       default: read_value <= 16'd0;
     endcase
   end
