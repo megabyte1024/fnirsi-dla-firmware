@@ -325,7 +325,7 @@ A ready file from a release holds both parts and is installed in one step. For D
 in place of `VERSION`:
 
 ```
-python tools/dla_flash.py full dla16_VERSION_fpga_16011.bin
+python tools/dla_flash.py full dla16_VERSION_fpga_16012.bin
 ```
 
 The script refuses a firmware file that is incomplete, for example after a broken download, and a file that is no

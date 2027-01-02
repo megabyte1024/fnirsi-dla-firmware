@@ -20,8 +20,8 @@ enum : uint32_t {
   kPinPb24 = 1u << 24,
   kPortBControlOutputs = kPinPb22 | kPinPb23 | kPinPb24,
   kRegisterShift = 16,
-  kUserFieldMask = 0x03,
-  kUserFieldRead = 0x01,
+  kRegisterMask = 0x7FFF,
+  kReadMark = 1u << 31,
   kSupplySettleMs = 5,
   kSupplyOffMs = 100,
   kAcknowledgePolls = 100,
@@ -42,7 +42,6 @@ enum : uint8_t {
   kCfgKeep = 0xF2,
   kCfgUpMode = 0x01,
   kCfg32Bit = 0x08,
-  kCfgTxToggle = 0x20,
   kCfgRxToggle = 0x40,
   kCfgHardwareAck = 0x80,
   kAuxTxClockInvert = 0x01,
@@ -91,17 +90,14 @@ static void init_pins(void) {
 
 void fpga_link_init(void) {
   init_pins();
-  R8_HSPI_CFG = (uint8_t)((R8_HSPI_CFG & kCfgKeep) | kCfgUpMode | kCfg32Bit | kCfgHardwareAck | kCfgTxToggle |
-                          kCfgRxToggle);
+  R8_HSPI_CFG = (uint8_t)((R8_HSPI_CFG & kCfgKeep) | kCfgUpMode | kCfg32Bit | kCfgHardwareAck | kCfgRxToggle);
   R8_HSPI_AUX = (uint8_t)((R8_HSPI_AUX | kAuxFastDmaRequest | kAuxTxClockInvert | kAuxAckAfterDelay) &
                           ~kAuxAckDelayMask);
   R8_HSPI_CTRL &= (uint8_t)~kCtrlClearMask;
   R32_HSPI_TX_ADDR0 = (uint32_t)(uintptr_t)&tx_word;
-  R32_HSPI_TX_ADDR1 = (uint32_t)(uintptr_t)&tx_word;
   R32_HSPI_RX_ADDR0 = (uint32_t)(uintptr_t)rx_buffer;
   R32_HSPI_RX_ADDR1 = (uint32_t)(uintptr_t)rx_buffer;
-  R16_HSPI_DMA_LEN0 = DATA_BLOCK_BYTES - 1;
-  R16_HSPI_DMA_LEN1 = DATA_BLOCK_BYTES - 1;
+  R16_HSPI_DMA_LEN0 = sizeof tx_word - 1;
   fpga_link_clear_receive_sequence();
   clear_sequence(&R8_HSPI_TX_SC);
   R8_HSPI_CTRL |= kCtrlEnable | kCtrlDma;
@@ -144,11 +140,6 @@ void fpga_link_reload_fpga(void) {
   fpga_link_set_pb24(1);
 }
 
-static void set_user_field(uint32_t field) {
-  R32_HSPI_UDF0 = (R32_HSPI_UDF0 & ~kUserFieldMask) | field;
-  R32_HSPI_UDF1 = (R32_HSPI_UDF1 & ~kUserFieldMask) | field;
-}
-
 static void wait_for_quiet_link(void) {
   uint32_t quiet = 0;
   for (uint32_t poll = 1;; ++poll) {
@@ -165,8 +156,6 @@ static void wait_for_quiet_link(void) {
 static int send_once(uint32_t word) {
   wait_for_quiet_link();
   tx_word = word;
-  R16_HSPI_DMA_LEN0 = sizeof word - 1;
-  R16_HSPI_DMA_LEN1 = sizeof word - 1;
   const uint8_t sequence = R8_HSPI_TX_SC;
   R8_HSPI_CTRL |= kCtrlSoftwareSend;
   for (uint32_t poll = 0; poll < kAcknowledgePolls; ++poll) {
@@ -176,22 +165,19 @@ static int send_once(uint32_t word) {
   return 0;
 }
 
-static enum FpgaLinkResult send_word(uint32_t word) {
+static enum FpgaLinkResult send_command(uint32_t mark, uint16_t reg, uint16_t value) {
+  const uint32_t word = mark | (uint32_t)(reg & kRegisterMask) << kRegisterShift | value;
   return send_once(word) || send_once(word) ? kFpgaLinkOk : kFpgaLinkNotAcknowledged;
 }
 
-enum FpgaLinkResult fpga_link_write(uint16_t reg, uint16_t value) {
-  set_user_field(0);
-  return send_word(((uint32_t)reg << kRegisterShift) | value);
-}
+enum FpgaLinkResult fpga_link_write(uint16_t reg, uint16_t value) { return send_command(0, reg, value); }
 
 static enum FpgaLinkResult read_once(uint16_t reg, struct FpgaLinkReply* reply) {
-  set_user_field(kUserFieldRead);
   R32_HSPI_RX_ADDR0 = (uint32_t)(uintptr_t)rx_buffer;
   R32_HSPI_RX_ADDR1 = (uint32_t)(uintptr_t)rx_buffer;
   rx_buffer[0] = 0;
   R8_HSPI_INT_FLAG = kHspiFlagReceiveDone;
-  const enum FpgaLinkResult sent = send_word((uint32_t)reg << kRegisterShift);
+  const enum FpgaLinkResult sent = send_command(kReadMark, reg, 0);
   if (sent != kFpgaLinkOk) return sent;
   for (uint32_t poll = 0; poll < kReplyPolls; ++poll) {
     if ((R8_HSPI_INT_FLAG & kHspiFlagReceiveDone) != 0) {

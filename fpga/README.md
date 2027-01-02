@@ -19,19 +19,35 @@ The same sources make the design for DLA-32 Plus (parameter `CHANNELS`), which h
 everything but the inputs. Design 32009 was tested on one DLA-32 Plus: all 32 inputs and all fast modes, no wrong samples.
 Newer ones were not.
 
-- 1, 2, 4, 8 or 16 lanes at the rates above, each from any of the 32 inputs; 32 lanes at up to 50 MS/s (1.6 Gbit/s), input
-  n in lane n. Channel count register 0x19 takes 0x40 for 32 lanes. Order registers 0x1A to 0x21 hold input numbers up to
-  31.
+- 1, 2, 4, 8 or 16 lanes at the rates above, each from any of the 32 inputs; 32 lanes at up to 50 MS/s (1.6 Gbit/s).
+  Register 0x19 is 5 for 32 lanes, and the order registers hold input numbers up to 31.
 - Register 0xE4 has the glitch filter's bypass for inputs 17 to 32, as 0xE3 has it for 1 to 16.
-- Register 0xE1 reads the design number: 32011 (DLA-16 Plus: 16011), inputs of the model times 1000 plus the version of the
+- Register 0xE1 reads the design number: 32012 (DLA-16 Plus: 16012), inputs of the model times 1000 plus the version of the
   design. MCU firmware starts a capture only with the design of its model, otherwise stream fault 13.
 - The start command (frame 0x12) has inputs 17 to 32 of the channel mask in payload bytes 6 and 7, which are 0 for DLA-16
   Plus and ignored there. With 17 or more inputs in the mask all 32 lanes are sent.
 
+Registers the MCU writes (16 bits each). Every write may be repeated without harm. A write is the word `register << 16 | value`, a
+read has bit 31 set.
+
+| Register | Meaning |
+|---|---|
+| 0x0A | spacing of the samples in ns: 1, 2, 4, 5, 8, 10, 20, 25, 40, 50, 100, 200, 250, 500 or 1000 |
+| 0x0B | 1 stops, 0 starts a capture. While one runs, 0 does nothing |
+| 0x19 | number of lanes as power of two, 0 to 5. Lanes times 1'000 / spacing may be 2'000 at most |
+| 0x20 to 0x2F | inputs of lanes 0 and 1 (low and high byte), 2 and 3, and so on |
+| 0x42 | status light: bits 0 to 2 switch red, green and blue off |
+| 0x60 to 0x77 | outputs, four words each: low time minus 2 (low half, high half), high time minus 2, in ticks of 5 ns; 0 ticks is -2 and 1 tick is -1. Outputs 0 to 3 are the signal generators, 4 and 5 make the input threshold. Word 0 begins a setting, word 3 makes it active: a generator begins at once with its high time, a threshold output changes at the end of a phase |
+| 0xC7, 0xC8 | go back to this block number (low half, high half) |
+| 0xD1 | number of blocks kept after they were sent |
+| 0xE2 to 0xE4 | glitch filter: width in ns, inputs without filter |
+
+Register 0xF5 shows the capture: bit 0 running, bit 1 a block waits for its acknowledgement, bit 2 input clock lost, bit 4 overflow.
+
 - Sources: `rtl/` (Verilog, top module `dla_top`), `constraints/dla16.fdc` and `constraints/dla32.fdc` (pins and clocks).
 - Build: `python fpga/build.py [--model 16|32] [--pds-bin DIR] [--jobs N]` gives `build-fpga/dla16_fpga.bin`, or
   `build-fpga-32/dla32_fpga.bin` with `--model 32`. Install it with `python tools/dla_flash.py fpga FILE`. The build
-  adds the text "megabyte DLA16 FPGA design 16011" (or "DLA32" and 32011) after the bitstream; install tools (this repository's
+  adds the text "megabyte DLA16 FPGA design 16012" (or "DLA32" and 32012) after the bitstream; install tools (this repository's
   scripts, bitoscope) know the image by it.
 
 - It is built with Pango Design Suite (PDS), the FPGA design program of the chip's maker, Pango Microsystems, which needs a

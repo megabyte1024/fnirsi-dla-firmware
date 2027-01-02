@@ -7,8 +7,8 @@
 
 #include <stdint.h>
 
-#define FPGA_DESIGN_ID_DL16 16011u
-#define FPGA_DESIGN_ID_DL32 32011u
+#define FPGA_DESIGN_ID_DL16 16012u
+#define FPGA_DESIGN_ID_DL32 32012u
 
 struct FpgaPort {
   int (*write)(uint16_t reg, uint16_t value);
