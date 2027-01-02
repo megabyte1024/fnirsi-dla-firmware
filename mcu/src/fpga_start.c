@@ -6,13 +6,18 @@
 
 #include "blackbox.h"
 #include "data_link.h"
+#include "data_path.h"
 #include "fpga_link.h"
+#include "fpga_steps.h"
 #include "system.h"
 #include "uart.h"
 #include "uptime.h"
 
 enum : uint32_t {
   kBlackboxWriteFailed = 0x44,
+  kDesignTimeoutMs = 3000,
+  kDesignLookIntervalMs = 5,
+  kIdleBeforeReloadMs = 1000,
 };
 
 static void print_failed_command(const char* what, uint16_t reg, uint32_t value, int result) {
@@ -33,7 +38,7 @@ int fpga_register_read(uint16_t reg, uint32_t* word) {
   return result;
 }
 
-int fpga_register_write(uint16_t reg, uint16_t value) {
+static int write_or_report(uint16_t reg, uint16_t value) {
   const int result = fpga_link_write(reg, value);
   if (result != kFpgaLinkOk) {
     print_failed_command("fpga w ", reg, value, result);
@@ -49,25 +54,29 @@ static int read_quietly(uint16_t reg, uint16_t* value) {
   return 0;
 }
 
-struct FpgaPort fpga_port_to_hardware(void (*start_failed)(uint8_t fault)) {
-  return (struct FpgaPort){
-      .write = fpga_register_write,
-      .read = read_quietly,
-      .now_ms = uptime_ms,
-      .start_data = data_link_start,
-      .stop_data = data_link_stop,
-      .start_failed = start_failed,
-      .reload_fpga = fpga_link_reload_fpga,
-  };
+const struct FpgaPort fpga_port = {
+    .write = write_or_report, .read = read_quietly, .start_data = data_link_start};
+
+static void wait_feeding_watchdog(uint32_t milliseconds) {
+  const uint32_t began_ms = uptime_advance();
+  do {
+    watchdog_feed();
+  } while (uptime_advance() - began_ms < milliseconds);
 }
 
-void fpga_start_before_usb(struct FpgaRunner* runner, struct FpgaQueue* queue, const struct FpgaPort* port,
-                           uint16_t design) {
-  fpga_link_init();
-  fpga_queue_startup(queue, design);
+static void await_design(const struct FpgaPort* port, uint16_t design) {
+  const uint32_t began_ms = uptime_advance();
   do {
-    uptime_advance();
-    fpga_runner_poll(runner, queue, port);
-    watchdog_feed();
-  } while (runner->waiting);
+    wait_feeding_watchdog(kDesignLookIntervalMs);
+  } while (fpga_design_fault(port, design) != DATA_FAULT_NONE && uptime_advance() - began_ms < kDesignTimeoutMs);
+}
+
+void fpga_start_before_usb(const struct FpgaPort* port, uint16_t design) {
+  fpga_link_init();
+  await_design(port, design);
+  // WHY: Unplugged after a capture, inputs read a constant 1 until a loaded FPGA idles and loses its supply.
+  wait_feeding_watchdog(kIdleBeforeReloadMs);
+  fpga_link_reload_fpga();
+  await_design(port, design);
+  fpga_show_idle(port);
 }

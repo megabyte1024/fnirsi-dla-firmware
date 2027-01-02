@@ -7,8 +7,7 @@
 
 #include <stdint.h>
 
-struct FpgaQueue;
-struct FpgaRunner;
+struct FpgaPort;
 struct DataBlocks;
 
 #define APP_VERSION_MAJOR 0u
@@ -40,12 +39,10 @@ struct AppHardware {
   int (*set_boot_selection)(uint8_t selection);
   void (*reset)(void);
   uint8_t model;
-  int (*fpga_write)(uint16_t reg, uint16_t value);
+  const struct FpgaPort* fpga;
   int (*fpga_read)(uint16_t reg, uint32_t* word);
-  struct FpgaQueue* fpga_queue;
   void (*stop_data)(void);
   void (*stream_state)(struct AppStreamState* state);
-  struct FpgaRunner* fpga_runner;
   void (*fault_start)(uint8_t fault);
   uint8_t (*ask_resume)(uint32_t block);
   uint8_t (*usb_generation)(void);
@@ -76,7 +73,7 @@ int app_watchdog_should_feed(struct AppState* state, uint32_t uptime_ms, int usb
 uint16_t app_resume_reply(const struct DataBlocks* blocks, uint8_t* reply);
 uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index,
                             uint16_t max_length, uint8_t* reply);
-int app_stop_capture(const struct AppHardware* hardware);
+void app_stop_capture(const struct AppHardware* hardware);
 int app_vendor_command(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index);
 
 #endif

@@ -19,7 +19,6 @@
 #include "usb.h"
 #include "blackbox.h"
 
-#define FLAG_TRANSMIT_DONE 0x01u
 #define FLAG_RECEIVE_DONE 0x02u
 #define FLAG_FIFO_OVERFLOW 0x04u
 #define STATUS_ERRORS 0x06u
@@ -244,10 +243,6 @@ static void receive(void) {
 }
 
 void data_link_interrupt(void) {
-  if ((R8_HSPI_INT_FLAG & FLAG_TRANSMIT_DONE) != 0) {
-    R8_HSPI_INT_FLAG = FLAG_TRANSMIT_DONE;
-    fpga_link_note_transmit_done();
-  }
   if (!running) {
     R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE | FLAG_FIFO_OVERFLOW;
     return;

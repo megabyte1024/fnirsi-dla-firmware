@@ -9,7 +9,7 @@
 
 enum FpgaLinkResult : int8_t {
   kFpgaLinkOk = 0,
-  kFpgaLinkSendTimeout = -1,
+  kFpgaLinkNotAcknowledged = -1,
   kFpgaLinkReplyTimeout = -2,
   kFpgaLinkBadReply = -3,
 };
@@ -26,7 +26,6 @@ void fpga_link_toggle_pb23(void);
 void fpga_link_set_pb24(uint8_t level);
 void fpga_link_reload_fpga(void);
 enum FpgaLinkResult fpga_link_write(uint16_t reg, uint16_t value);
-void fpga_link_note_transmit_done(void);
 void fpga_link_clear_receive_sequence(void);
 enum FpgaLinkResult fpga_link_read(uint16_t reg, struct FpgaLinkReply* reply);
 

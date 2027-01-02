@@ -31,7 +31,7 @@ enum : uint8_t {
   kTestModeBlackboxClear = 7,
   kTestModeDataLink = 8,
   kTestModeSampleEndpoint = 10,
-  kTestModeFpgaQueue = 13,
+  kTestModeStartsRefused = 13,
   kTestModeResetKeep = 16,
   kTestModeCrash = 17,
   kTestModePb24 = 20,
@@ -58,27 +58,17 @@ static void restart(void) {
 
 static struct AppState state;
 
-static void start_failed(uint8_t fault) {
-  data_link_fault_start(fault);
-  app_forget_threshold(&state);
-}
-
 static uint8_t usb_generation_in_use(void) { return (uint8_t)usb_generation(); }
-
-static struct FpgaQueue fpga_queue;
-static struct FpgaRunner fpga_runner;
 
 static struct AppHardware hardware = {
     .boot_selection = settings_boot_selection,
     .set_boot_selection = settings_store_boot_selection,
     .reset = restart,
     .model = 0,
-    .fpga_write = fpga_register_write,
+    .fpga = &fpga_port,
     .fpga_read = fpga_register_read,
-    .fpga_queue = &fpga_queue,
     .stop_data = data_link_stop,
     .stream_state = data_link_stream_state,
-    .fpga_runner = &fpga_runner,
     .fault_start = data_link_fault_start,
     .ask_resume = data_link_ask_resume,
     .usb_generation = usb_generation_in_use,
@@ -132,11 +122,7 @@ static uint16_t usb3_test(const uint8_t* command, uint16_t length, uint8_t* repl
   }
   if (mode == kTestModeBlackboxClear) blackbox_clear();
   if (mode == kTestModeSampleEndpoint) usb3_sample_state(values);
-  if (mode == kTestModeFpgaQueue) {
-    put_little_endian32(reply + 4, fpga_queue.count);
-    put_little_endian32(reply + 8, fpga_runner.waiting);
-    put_little_endian32(reply + 12, fpga_runner.wait_ms);
-    put_little_endian32(reply + 16, fpga_runner.wait_start_ms);
+  if (mode == kTestModeStartsRefused) {
     put_little_endian32(reply + 20, state.starts_refused);
     return APP_REPLY_BYTES;
   }
@@ -241,8 +227,7 @@ int main(void) {
   uart_write("\r\n");
   blackbox_log(0x5B, reset_cause());
   clock_init();
-  const struct FpgaPort fpga_port = fpga_port_to_hardware(start_failed);
-  fpga_start_before_usb(&fpga_runner, &fpga_queue, &fpga_port, fpga_design_for_model(hardware.model));
+  fpga_start_before_usb(&fpga_port, fpga_design_for_model(hardware.model));
   usb_switch_to(USB_GENERATION_3, &usb_handlers);
   struct UsbChoice usb_choice;
   usb_choice_start(&usb_choice, uptime_advance());
@@ -270,7 +255,6 @@ int main(void) {
     }
     interrupts_off();
     if (usb_take_reset()) data_link_hold();
-    fpga_runner_poll(&fpga_runner, &fpga_queue, &fpga_port);
     data_link_poll(now_ms);
     if (data_link_abandoned(now_ms)) {
       blackbox_log(kBlackboxCaptureAbandoned, now_ms);

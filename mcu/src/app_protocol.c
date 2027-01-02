@@ -102,15 +102,17 @@ uint16_t app_vendor_request(const struct AppHardware* hardware, uint8_t request,
   return length;
 }
 
-int app_stop_capture(const struct AppHardware* hardware) {
+void app_stop_capture(const struct AppHardware* hardware) {
   hardware->stop_data();
-  return fpga_queue_stop(hardware->fpga_queue) == 0;
+  fpga_stop(hardware->fpga);
 }
 
 int app_vendor_command(const struct AppHardware* hardware, uint8_t request, uint16_t value, uint16_t index) {
   (void)value;
   (void)index;
-  return request == APP_CMD_STREAM_STOP && app_stop_capture(hardware);
+  if (request != APP_CMD_STREAM_STOP) return 0;
+  app_stop_capture(hardware);
+  return 1;
 }
 
 static uint16_t refuse(uint8_t command, uint8_t reason, uint8_t* reply) {
@@ -141,7 +143,7 @@ static uint16_t fpga_write(const struct AppHardware* hardware, const uint8_t* co
                            uint8_t* reply) {
   if (length < 6) return refuse_short(APP_CMD_FPGA_WRITE, reply);
   return reply_fpga(reply, APP_CMD_FPGA_WRITE,
-                    hardware->fpga_write(little_endian16(command + 2), little_endian16(command + 4)));
+                    hardware->fpga->write(little_endian16(command + 2), little_endian16(command + 4)));
 }
 
 static uint16_t fpga_read(const struct AppHardware* hardware, const uint8_t* command, uint16_t length,
@@ -161,12 +163,16 @@ static int is_frame(const uint8_t* command, uint16_t length) {
   return length > FRAME_HEADER_BYTES && command[0] == 0 && command[7] == 0 && command[FRAME_MARK_OFFSET] == COMMAND_MARK;
 }
 
-static void note_threshold(struct AppState* state, int16_t centivolts) {
+void app_forget_threshold(struct AppState* state) { state->threshold_applied = 0; }
+
+static void note_threshold(struct AppState* state, int16_t centivolts, int written) {
+  if (!written) {
+    app_forget_threshold(state);
+    return;
+  }
   state->threshold_applied = 1;
   state->threshold_applied_centivolts = centivolts;
 }
-
-void app_forget_threshold(struct AppState* state) { state->threshold_applied = 0; }
 
 int app_take_usb_drop(struct AppState* state, struct AppUsbDrop* drop) {
   *drop = state->usb_drop;
@@ -219,13 +225,12 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
         } else if (!fpga_capture_supported(state->rate_index, channel_mask)) {
           hardware->fault_start(DATA_FAULT_RATE_UNSUPPORTED);
           ++state->starts_refused;
-        } else if (fpga_queue_capture_start(hardware->fpga_queue, fpga_design_for_model(hardware->model),
-                                            state->rate_index, state->centivolts, channel_mask,
-                                            little_endian16(payload + START_KEPT_BLOCKS)) != 0) {
-          hardware->fault_start(DATA_FAULT_SETTING_LOST);
-          ++state->starts_refused;
         } else {
-          note_threshold(state, state->centivolts);
+          const uint8_t fault = fpga_start_capture(hardware->fpga, fpga_design_for_model(hardware->model),
+                                                   state->rate_index, state->centivolts, channel_mask,
+                                                   little_endian16(payload + START_KEPT_BLOCKS));
+          if (fault != DATA_FAULT_NONE) hardware->fault_start(fault);
+          note_threshold(state, state->centivolts, fault == DATA_FAULT_NONE);
         }
       }
       break;
@@ -233,16 +238,16 @@ static void handle_frame(struct AppState* state, const struct AppHardware* hardw
       app_stop_capture(hardware);
       break;
     case FRAME_EXIT:
-      fpga_queue_exit(hardware->fpga_queue);
+      fpga_show_idle(hardware->fpga);
       break;
     case FRAME_THRESHOLD:
       if (payload_length >= 2) {
         const int16_t centivolts = (int16_t)little_endian16(payload);
-        if (fpga_queue_threshold(hardware->fpga_queue, centivolts) == 0) note_threshold(state, centivolts);
+        note_threshold(state, centivolts, fpga_set_threshold(hardware->fpga, centivolts) == 0);
       }
       break;
     case FRAME_PWM:
-      fpga_queue_pwm(hardware->fpga_queue, payload, payload_length);
+      fpga_set_pwm(hardware->fpga, payload, payload_length);
       break;
     default:
       break;
@@ -267,7 +272,7 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
       reply[6] = 1;
       reply[8] = (uint8_t)(hardware->model == MODEL_DL16 || hardware->model == MODEL_DL32 ? 1u : 0u);
       memcpy(reply + APP_OWN_MARK_AT, APP_OWN_MARK, sizeof APP_OWN_MARK - 1u);
-      reply[APP_BUSY_AT] = (uint8_t)(hardware->fpga_queue->count != 0u || hardware->fpga_runner->waiting ? 1u : 0u);
+      reply[APP_BUSY_AT] = 0;
       reply[APP_THRESHOLD_AT] = state->threshold_applied;
       reply[APP_THRESHOLD_AT + 1] = (uint8_t)state->threshold_applied_centivolts;
       reply[APP_THRESHOLD_AT + 2] = (uint8_t)((uint16_t)state->threshold_applied_centivolts >> 8);
@@ -285,7 +290,7 @@ uint16_t app_handle_command(struct AppState* state, const struct AppHardware* ha
       hardware->reset();
       return 0;
     case CMD_STATUS_LIGHT:
-      if (length > 2 && command[2] == 1) fpga_queue_ready(hardware->fpga_queue);
+      if (length > 2 && command[2] == 1) fpga_show_ready(hardware->fpga);
       return 0;
     case APP_CMD_FPGA_WRITE:
       return fpga_write(hardware, command, length, reply);
