@@ -22,7 +22,8 @@
 
 enum : uint32_t {
   kPacketBytes = 1024u,
-  kCommandBurst = 3u,
+  kFrameBytes = 2048u,
+  kFramePackets = kFrameBytes / kPacketBytes,
   kReplyBytes = 64u,
   kSampleEndpoint = 1u,
   kCommandEndpoint = 2u,
@@ -43,7 +44,7 @@ enum : uint32_t {
 };
 
 static alignas(16) uint8_t control_buffer[USB3_CONTROL_PACKET_BYTES] __attribute__((section(".dmadata")));
-static alignas(16) uint8_t command_buffer[kPacketBytes * kCommandBurst] __attribute__((section(".dmadata")));
+static alignas(16) uint8_t command_buffer[kFrameBytes] __attribute__((section(".dmadata")));
 static alignas(16) uint8_t reply_buffer[kReplyBytes] __attribute__((section(".dmadata")));
 
 static Usb3CommandHandler command_handler;
@@ -59,7 +60,6 @@ static volatile uint8_t enumerated;
 static uint8_t enumeration_ending;
 static uint8_t pending_address;
 static uint8_t address_pending;
-static uint8_t command_burst_armed;
 static uint16_t reply_length;
 static uint32_t reply_sequence;
 static uint8_t reply_offered;
@@ -98,8 +98,7 @@ static void send_erdy(uint32_t endpoint, uint32_t direction, uint32_t packets) {
 
 static void arm_command_receive(void) {
   USBSS_UEP2_RX_DMA = (uint32_t)(uintptr_t)command_buffer;
-  command_burst_armed = kCommandBurst;
-  USBSS_UEP2_RX_CTRL |= (kCommandBurst << USB3_EP_PACKETS_SHIFT) | (USB3_EP_RESPONSE_ACK << USB3_EP_RESPONSE_SHIFT);
+  USBSS_UEP2_RX_CTRL |= (kFramePackets << USB3_EP_PACKETS_SHIFT) | (USB3_EP_RESPONSE_ACK << USB3_EP_RESPONSE_SHIFT);
 }
 
 static void arm_samples(void) {
@@ -242,7 +241,7 @@ static void clear_halt(uint8_t endpoint_address) {
   if (endpoint_address == kCommandEndpoint) {
     USBSS_UEP2_RX_CTRL = 0;
     arm_command_receive();
-    send_erdy(kCommandEndpoint, kErdyOut, kCommandBurst);
+    send_erdy(kCommandEndpoint, kErdyOut, kFramePackets);
   } else if (endpoint_address == (kCommandEndpoint | kEndpointIn)) {
     USBSS_UEP2_TX_CTRL = 0;
     USBSS_UEP2_TX_DMA = (uint32_t)(uintptr_t)reply_buffer;
@@ -358,7 +357,7 @@ static void command_done(void) {
   if (reply_offered) end_offered_reply();
   const uint32_t control = USBSS_UEP2_RX_CTRL;
   const uint32_t last_bytes = control & kLastPacketBytesMask;
-  const uint32_t received = command_burst_armed - packets_of(control);
+  const uint32_t received = kFramePackets - packets_of(control);
   const int short_packet = ((control >> USB3_EP_RX_SHORT_PACKET_SHIFT) & 1u) != 0;
   const uint32_t length = short_packet ? kPacketBytes * (received - 1u) + last_bytes : kPacketBytes * received;
   const uint16_t answer_length = command_handler(command_buffer, (uint16_t)length, reply_buffer);
@@ -368,7 +367,7 @@ static void command_done(void) {
   }
   USBSS_UEP2_RX_CTRL &= USB3_EP_SEQUENCE_MASK;
   arm_command_receive();
-  send_erdy(kCommandEndpoint, kErdyOut, kCommandBurst);
+  send_erdy(kCommandEndpoint, kErdyOut, kFramePackets);
 }
 
 static void reply_done(void) {
