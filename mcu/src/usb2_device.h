@@ -19,6 +19,5 @@ int usb2_device_take_reset(void);
 void usb2_device_command_reply(const uint8_t* reply, uint16_t length);
 void usb2_device_sample_send(const uint8_t* data, uint8_t packets, uint16_t last_bytes);
 void usb2_device_sample_reset(Usb3SampleDone done);
-int usb2_device_sample_armed(void);
 
 #endif

@@ -16,8 +16,7 @@ enum FpgaLinkResult : int8_t {
 
 struct FpgaLinkReply {
   uint32_t word;
-  uint16_t length0;
-  uint16_t length1;
+  uint16_t length;
   uint8_t status;
 };
 

@@ -20,7 +20,6 @@
 #include "stall_watch.h"
 #include "system.h"
 #include "uart.h"
-#include "uptime.h"
 #include "usb.h"
 #include "usb2_device.h"
 #include "usb3_descriptors.h"
@@ -149,11 +148,6 @@ static int vendor_command(uint8_t request, uint16_t value, uint16_t index) {
 
 static const struct UsbHandlers usb_handlers = {.command = handle, .vendor = vendor, .vendor_command = vendor_command};
 
-static void wait_feeding_watchdog(uint32_t milliseconds, int (*done)(void)) {
-  const uint32_t until = uptime_advance() + milliseconds;
-  while ((int32_t)(uptime_advance() - until) < 0 && (done == NULL || !done())) watchdog_feed();
-}
-
 static void usb_drop_and_return(uint32_t milliseconds) {
   wait_feeding_watchdog(kUsbDropReplySettleMs, NULL);
   interrupts_off();
@@ -163,12 +157,12 @@ static void usb_drop_and_return(uint32_t milliseconds) {
   uart_write("app: USB drop\r\n");
   blackbox_log(kBlackboxUsbDropBegin, milliseconds);
   interrupts_off();
-  const uint32_t began_ms = uptime_advance();
+  const uint32_t began_ms = clock_advance();
   const enum UsbGeneration generation = usb_generation();
   usb_switch_to(USB_GENERATION_NONE, &usb_handlers);
-  while (uptime_advance() - began_ms < milliseconds) watchdog_feed();
+  while (clock_advance() - began_ms < milliseconds) watchdog_feed();
   usb_switch_to(generation, &usb_handlers);
-  blackbox_log(kBlackboxUsbDropEnd, uptime_advance() - began_ms);
+  blackbox_log(kBlackboxUsbDropEnd, clock_advance() - began_ms);
   interrupts_on();
   uart_write("app: USB back\r\n");
 }
@@ -230,12 +224,12 @@ int main(void) {
   fpga_start_before_usb(&fpga_port, fpga_design_for_model(hardware.model));
   usb_switch_to(USB_GENERATION_3, &usb_handlers);
   struct UsbChoice usb_choice;
-  usb_choice_start(&usb_choice, uptime_advance());
+  usb_choice_start(&usb_choice, clock_advance());
   interrupts_on();
   uint8_t reported = 0;
-  uint32_t served_ms = uptime_advance();
+  uint32_t served_ms = clock_advance();
   for (;;) {
-    const uint32_t now_ms = uptime_advance();
+    const uint32_t now_ms = clock_advance();
     // WHY: Each round holds interrupts off, and USB 2 loses throughput while a sent packet waits for its interrupt.
     if (usb_generation() == USB_GENERATION_2 && now_ms == served_ms) continue;
     served_ms = now_ms;

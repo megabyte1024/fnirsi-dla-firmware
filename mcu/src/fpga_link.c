@@ -6,6 +6,7 @@
 
 #include "blackbox.h"
 #include "ch569_regs.h"
+#include "data_path.h"
 #include "delay.h"
 
 enum : uint32_t {
@@ -34,7 +35,7 @@ enum : uint32_t {
   kReplyPolls = 100000,
   kReplyPollUs = 1,
   kReplyBytes = 5,
-  kRxBufferBytes = 4096,
+  kRxBufferBytes = DATA_BLOCK_BYTES + DATA_RECEIVE_TRAILER_BYTES,
 };
 
 enum : uint8_t {
@@ -53,11 +54,6 @@ enum : uint8_t {
   kCtrlSoftwareSend = 0x04,
   kCtrlClearMask = 0x18,
   kSequenceToggle = 0x10,
-  kFlagReceiveDone = 0x02,
-  kFlagFifoOverflow = 0x04,
-  kFlagAll = 0x0F,
-  kStatusCrcError = 0x02,
-  kStatusSequenceMismatch = 0x04,
 };
 
 static volatile uint32_t tx_word __attribute__((section(".dmadata"), aligned(16)));
@@ -104,15 +100,15 @@ void fpga_link_init(void) {
   R32_HSPI_TX_ADDR1 = (uint32_t)(uintptr_t)&tx_word;
   R32_HSPI_RX_ADDR0 = (uint32_t)(uintptr_t)rx_buffer;
   R32_HSPI_RX_ADDR1 = (uint32_t)(uintptr_t)rx_buffer;
-  R16_HSPI_DMA_LEN0 = kRxBufferBytes - 1;
-  R16_HSPI_DMA_LEN1 = kRxBufferBytes - 1;
+  R16_HSPI_DMA_LEN0 = DATA_BLOCK_BYTES - 1;
+  R16_HSPI_DMA_LEN1 = DATA_BLOCK_BYTES - 1;
   fpga_link_clear_receive_sequence();
   clear_sequence(&R8_HSPI_TX_SC);
   R8_HSPI_CTRL |= kCtrlEnable | kCtrlDma;
   R32_HSPI_UDF0 = 0;
   R32_HSPI_UDF1 = 0;
-  R8_HSPI_INT_EN = kFlagReceiveDone | kFlagFifoOverflow;
-  R8_HSPI_INT_FLAG = kFlagAll;
+  R8_HSPI_INT_EN = kHspiFlagReceiveDone | kHspiFlagFifoOverflow;
+  R8_HSPI_INT_FLAG = kHspiFlagAll;
 }
 
 static uint8_t pb23_level;
@@ -173,7 +169,6 @@ static int send_once(uint32_t word) {
   R16_HSPI_DMA_LEN1 = sizeof word - 1;
   const uint8_t sequence = R8_HSPI_TX_SC;
   R8_HSPI_CTRL |= kCtrlSoftwareSend;
-  // WHY: "Transmit done" is set for a refused packet too: only the sequence number shows FPGA's acknowledgement.
   for (uint32_t poll = 0; poll < kAcknowledgePolls; ++poll) {
     if (R8_HSPI_TX_SC != sequence) return 1;
     delay_us(kAcknowledgePollUs);
@@ -195,21 +190,20 @@ static enum FpgaLinkResult read_once(uint16_t reg, struct FpgaLinkReply* reply) 
   R32_HSPI_RX_ADDR0 = (uint32_t)(uintptr_t)rx_buffer;
   R32_HSPI_RX_ADDR1 = (uint32_t)(uintptr_t)rx_buffer;
   rx_buffer[0] = 0;
-  R8_HSPI_INT_FLAG = kFlagReceiveDone;
+  R8_HSPI_INT_FLAG = kHspiFlagReceiveDone;
   const enum FpgaLinkResult sent = send_word((uint32_t)reg << kRegisterShift);
   if (sent != kFpgaLinkOk) return sent;
   for (uint32_t poll = 0; poll < kReplyPolls; ++poll) {
-    if ((R8_HSPI_INT_FLAG & kFlagReceiveDone) != 0) {
-      R8_HSPI_INT_FLAG = kFlagReceiveDone;
+    if ((R8_HSPI_INT_FLAG & kHspiFlagReceiveDone) != 0) {
+      R8_HSPI_INT_FLAG = kHspiFlagReceiveDone;
       reply->status = R8_HSPI_RTX_STATUS;
-      reply->length0 = R16_HSPI_RX_LEN0;
-      reply->length1 = R16_HSPI_RX_LEN1;
+      reply->length = R16_HSPI_RX_LEN0;
       reply->word = rx_buffer[0];
-      if ((reply->status & (kStatusCrcError | kStatusSequenceMismatch)) != 0) {
+      if ((reply->status & kHspiStatusErrors) != 0) {
         fpga_link_clear_receive_sequence();
         return kFpgaLinkBadReply;
       }
-      return reply->length0 == kReplyBytes ? kFpgaLinkOk : kFpgaLinkBadReply;
+      return reply->length == kReplyBytes ? kFpgaLinkOk : kFpgaLinkBadReply;
     }
     delay_us(kReplyPollUs);
   }

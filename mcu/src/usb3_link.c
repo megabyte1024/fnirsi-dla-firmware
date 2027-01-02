@@ -59,8 +59,8 @@ void usb3_link_set_address(uint8_t address) {
 
 void usb3_link_start(Usb3EndpointsInit endpoints_init) {
   init_endpoints = endpoints_init;
-  USB3_PFIC_ENABLE0 = 1u << USB3_IRQ_DEVICE;
-  USB3_PFIC_ENABLE0 = 1u << USB3_IRQ_LINK;
+  R32_PFIC_IENR1 = 1u << USB3_IRQ_DEVICE;
+  R32_PFIC_IENR1 = 1u << USB3_IRQ_LINK;
   USBSS_LINK_CFG = kStartLinkCfg;
   USBSS_LINK_CTRL = kStartLinkCtrl;
   for (uint32_t polls = kStartPolls; (USBSS_LINK_STATUS & USB3_STATUS_LINK_BUSY) != 0;) {
@@ -83,8 +83,8 @@ void usb3_link_start(Usb3EndpointsInit endpoints_init) {
 }
 
 void usb3_link_stop(void) {
-  USB3_PFIC_DISABLE0 = 1u << USB3_IRQ_DEVICE;
-  USB3_PFIC_DISABLE0 = 1u << USB3_IRQ_LINK;
+  R32_PFIC_IRER1 = 1u << USB3_IRQ_DEVICE;
+  R32_PFIC_IRER1 = 1u << USB3_IRQ_LINK;
   switch_power(kPowerU2);
   USBSS_LINK_CFG = USB3_LINK_PIPE_RESET | USB3_LINK_LFPS_RX_PD;
   USBSS_LINK_CTRL = USB3_CTRL_GO_DISABLED | kPowerU3;

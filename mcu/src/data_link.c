@@ -6,7 +6,6 @@
 
 #include <stdalign.h>
 #include <stdint.h>
-#include <string.h>
 
 #include "ch569_regs.h"
 #include "app_protocol.h"
@@ -15,13 +14,9 @@
 #include "fpga_link.h"
 #include "interrupts.h"
 #include "little_endian.h"
-#include "uptime.h"
 #include "usb.h"
 #include "blackbox.h"
 
-#define FLAG_RECEIVE_DONE 0x02u
-#define FLAG_FIFO_OVERFLOW 0x04u
-#define STATUS_ERRORS 0x06u
 #define RX_SEQUENCE_MASK 0x0Fu
 #define REG_REWIND_LOW 0xC7u
 #define REG_REWIND_HIGH 0xC8u
@@ -40,14 +35,12 @@ static uint8_t last_sequence;
 static uint32_t started_ms;
 static uint32_t blocks;
 static uint32_t status_errors;
-static uint32_t fifo_overflows;
 static uint32_t sequence_mismatches;
 static uint8_t first_bad_status;
 static uint16_t last_length0;
 static uint16_t last_length1;
 static uint32_t transfers;
 static uint32_t partial_takes;
-static uint64_t blocks_granted;
 static uint8_t fast_ready;
 static uint32_t fast_address;
 static uint8_t fault_logged;
@@ -62,30 +55,32 @@ static uint32_t blocks_when_quiet;
 
 uint8_t* data_link_ring(void) { return ring; }
 
-static uint32_t blocks_outstanding(void) { return (uint32_t)blocks_granted - blocks; }
+static uint32_t blocks_outstanding(void) { return path.blocks_granted - path.blocks_received; }
 
 static void grant_block(void) {
-  ++blocks_granted;
+  ++path.blocks_granted;
   fpga_link_toggle_pb23();
 }
 
 static void grant_blocks(void) {
   if (!running || path.stopped || path.fault != DATA_FAULT_NONE || path.held) return;
-  while (data_path_may_grant(blocks_granted, path.received, path.taken)) grant_block();
+  while (data_path_may_grant(&path)) grant_block();
 }
 
+static uint32_t address_of(uint32_t offset) { return (uint32_t)(uintptr_t)ring + offset; }
+
 static void plan_fast(void) {
-  struct DataTransfer after;
-  fast_ready = (uint8_t)data_path_after(&path, &after);
-  if (fast_ready) fast_address = (uint32_t)(uintptr_t)ring + after.offset;
+  uint32_t offset;
+  fast_ready = (uint8_t)data_path_after(&path, &offset);
+  if (fast_ready) fast_address = address_of(offset);
 }
 
 static void offer_next(void) {
   struct DataTransfer transfer;
   if (data_path_next(&path, &transfer)) {
     ++transfers;
-    usb_sample_send(ring + transfer.offset, transfer.packets, transfer.last_bytes);
-    plan_fast();
+    usb_sample_send(ring + transfer.offset, transfer.packets, DATA_PACKET_BYTES);
+    fast_ready = 0;
   }
 }
 
@@ -125,14 +120,15 @@ static void advance(void) {
   if (path.fault != DATA_FAULT_NONE && !fault_logged) {
     fault_logged = 1;
     blackbox_log(0x50, path.fault);
-    blackbox_log(0x51, (uint32_t)path.fault_at);
+    blackbox_log(0x51, (uint32_t)data_path_fault_at(&path));
     blackbox_log(0x52, first_bad_status);
     blackbox_log(0x53, R32_STK_CNTL);
     blackbox_log(0x54, last_take_ticks);
-    blackbox_log(0x55, (uint32_t)path.taken);
+    blackbox_log(0x55, path.packets_taken * DATA_PACKET_BYTES);
   }
   hold_while_usb_unconfigured();
   offer_next();
+  if (!fast_ready) plan_fast();
   grant_blocks();
 }
 
@@ -158,28 +154,22 @@ static void sample_done(uint8_t packets_left) {
   advance();
 }
 
-static uint32_t address_of(uint32_t offset) { return (uint32_t)(uintptr_t)ring + offset; }
-
 void data_link_start(uint16_t kept_blocks) {
-  blocks_granted = DATA_BLOCKS_GRANTED_AT_START;
   fast_ready = 0;
-  uint32_t rx0;
-  uint32_t rx1;
-  data_path_start(&path, &rx0, &rx1);
+  data_path_start(&path);
   path.kept_blocks = kept_blocks;
-  R32_HSPI_RX_ADDR0 = address_of(rx0);
-  R32_HSPI_RX_ADDR1 = address_of(rx1);
+  R32_HSPI_RX_ADDR0 = address_of(data_path_slot(&path, 0));
+  R32_HSPI_RX_ADDR1 = address_of(data_path_slot(&path, 1));
   fpga_link_clear_receive_sequence();
-  R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE | FLAG_FIFO_OVERFLOW;
+  R8_HSPI_INT_FLAG = kHspiFlagReceiveDone | kHspiFlagFifoOverflow;
   last_sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
-  started_ms = uptime_ms();
+  started_ms = clock_ms();
   last_data_ms = started_ms;
   quiet_since_ms = started_ms;
   blocks_when_quiet = 0;
   transfers_seen = 0;
   blocks = 0;
   status_errors = 0;
-  fifo_overflows = 0;
   sequence_mismatches = 0;
   first_bad_status = 0;
   transfers = 0;
@@ -192,42 +182,41 @@ void data_link_start(uint16_t kept_blocks) {
 }
 
 static uint32_t block_number_at(uint32_t landing) {
-  uint32_t number;
-  memcpy(&number, ring + landing + DATA_BLOCK_NUMBER_AT, sizeof number);
-  return number;
+  return *(const volatile uint32_t*)(const void*)(ring + landing + DATA_BLOCK_NUMBER_AT);
 }
 
-static int take_block(uint8_t status) {
-  struct DataRx rx;
-  const int status_ok = (status & STATUS_ERRORS) == 0;
+static int take_block(void) {
+  const int in_first_buffer = path.landing_slot % 2u == 0;
   ++blocks;
-  const uint32_t user_field = path.block == 0 ? R32_HSPI_UDF0 : R32_HSPI_UDF1;
-  const uint8_t marked_fault = status_ok ? data_block_fault(user_field) : DATA_FAULT_NONE;
+  const uint8_t marked_fault = data_block_fault(in_first_buffer ? R32_HSPI_UDF0 : R32_HSPI_UDF1);
   if (marked_fault != DATA_FAULT_NONE) {
     data_path_fault(&path, marked_fault);
     return 0;
   }
-  if (status_ok) data_path_number(&path, block_number_at(data_path_landing(&path)));
-  if (data_path_block(&path, status_ok, &rx)) {
-    R32_HSPI_RX_ADDR1 = address_of(rx.offset1);
-  } else if (path.block == 1) {
-    R32_HSPI_RX_ADDR0 = address_of((path.window + DATA_WINDOW_BYTES) % DATA_RING_BYTES);
+  data_path_number(&path, block_number_at(data_path_slot(&path, 0)));
+  if (!data_path_block(&path)) return 0;
+  const uint32_t after_next = address_of(data_path_slot(&path, 1));
+  if (in_first_buffer) {
+    R32_HSPI_RX_ADDR0 = after_next;
+  } else {
+    R32_HSPI_RX_ADDR1 = after_next;
   }
-  return path.fault == DATA_FAULT_NONE && !path.stopped;
+  return 1;
 }
 
 static void receive(void) {
-  R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE;
+  R8_HSPI_INT_FLAG = kHspiFlagReceiveDone;
   const uint8_t sequence = (uint8_t)(R8_HSPI_RX_SC & RX_SEQUENCE_MASK);
   const uint8_t status = R8_HSPI_RTX_STATUS;
   last_length0 = R16_HSPI_RX_LEN0;
   last_length1 = R16_HSPI_RX_LEN1;
   const uint8_t arrived = (uint8_t)((sequence - last_sequence) & RX_SEQUENCE_MASK);
   last_sequence = sequence;
-  if ((status & STATUS_ERRORS) != 0) {
+  if ((status & kHspiStatusErrors) != 0) {
     ++status_errors;
     if (first_bad_status == 0) first_bad_status = status;
-    take_block(status);
+    ++blocks;
+    data_path_fault(&path, DATA_FAULT_RECEIVE);
     return;
   }
   if (arrived == 0u) return;
@@ -239,34 +228,34 @@ static void receive(void) {
   }
   if (arrived == DATA_BLOCKS_IN_FLIGHT) blackbox_log(BLACKBOX_TWO_BLOCKS, path.next_block);
   uint8_t taken = 0;
-  while (taken < arrived && take_block(status)) ++taken;
+  while (taken < arrived && take_block()) ++taken;
 }
 
 void data_link_interrupt(void) {
   if (!running) {
-    R8_HSPI_INT_FLAG = FLAG_RECEIVE_DONE | FLAG_FIFO_OVERFLOW;
+    R8_HSPI_INT_FLAG = kHspiFlagReceiveDone | kHspiFlagFifoOverflow;
     return;
   }
-  if ((R8_HSPI_INT_FLAG & FLAG_FIFO_OVERFLOW) != 0) {
-    R8_HSPI_INT_FLAG = FLAG_FIFO_OVERFLOW;
-    ++fifo_overflows;
+  if ((R8_HSPI_INT_FLAG & kHspiFlagFifoOverflow) != 0) {
+    R8_HSPI_INT_FLAG = kHspiFlagFifoOverflow;
     data_path_fault(&path, DATA_FAULT_FIFO_OVERFLOW);
   }
-  if ((R8_HSPI_INT_FLAG & FLAG_RECEIVE_DONE) != 0) receive();
+  if ((R8_HSPI_INT_FLAG & kHspiFlagReceiveDone) != 0) receive();
   advance();
 }
 
 void data_link_status(uint8_t* bytes) {
-  put_little_endian32(bytes, (uint32_t)path.received);
-  put_little_endian32(bytes + 4, (uint32_t)(path.received >> 32));
-  put_little_endian32(bytes + 8, (uint32_t)path.taken);
+  const uint64_t received = data_path_received_bytes(&path);
+  put_little_endian32(bytes, (uint32_t)received);
+  put_little_endian32(bytes + 4, (uint32_t)(received >> 32));
+  put_little_endian32(bytes + 8, path.packets_taken * DATA_PACKET_BYTES);
   put_little_endian32(bytes + 12, blocks);
   put_little_endian32(bytes + 16, status_errors);
   put_little_endian32(bytes + 20, sequence_mismatches);
   put_little_endian32(bytes + 24, partial_takes);
   put_little_endian32(bytes + 36, started_ms);
   put_little_endian32(bytes + 40, transfers);
-  put_little_endian32(bytes + 44, (uint32_t)path.fault_at);
+  put_little_endian32(bytes + 44, (uint32_t)data_path_fault_at(&path));
   bytes[48] = path.fault;
   bytes[49] = first_bad_status;
   bytes[50] = (uint8_t)(running | path.stopped << 1);
@@ -281,12 +270,10 @@ void data_link_status(uint8_t* bytes) {
 }
 
 void data_link_fault_start(uint8_t fault) {
-  uint32_t rx0;
-  uint32_t rx1;
-  data_path_start(&path, &rx0, &rx1);
+  data_path_start(&path);
   data_path_fault(&path, fault);
   blackbox_log(0x50, path.fault);
-  last_data_ms = uptime_ms();
+  last_data_ms = clock_ms();
   transfers_seen = transfers;
   running = 1;
 }
@@ -312,7 +299,7 @@ static int capture_running(void) { return running && !path.stopped && path.fault
 uint8_t data_link_ask_resume(uint32_t block) {
   if (resume_phase != kResumeNone) return DATA_REFUSED_BUSY;
   resume_phase = kResumeAsked;
-  resume_since_ms = uptime_ms();
+  resume_since_ms = clock_ms();
   resume_answer.block = block;
   hold();
   return DATA_REFUSED_NONE;
@@ -394,7 +381,7 @@ static void answer_with_first_block(uint32_t now_ms) {
 
 void data_link_stream_state(struct AppStreamState* state) {
   state->fault = path.fault;
-  state->fault_at = path.fault_at;
+  state->fault_at = data_path_fault_at(&path);
 }
 
 uint32_t data_link_transfers(void) { return transfers; }

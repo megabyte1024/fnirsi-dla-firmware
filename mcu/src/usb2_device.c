@@ -105,11 +105,11 @@ void usb2_device_start(Usb3CommandHandler handler, Usb3VendorHandler vendor, Usb
   R8_USB_INT_FG = 0xFF;
   R8_USB_INT_EN = kEnabledFlags;
   R8_USB_CTRL = USB2_HIGH_SPEED_DEVICE;
-  USB2_PFIC_ENABLE0 = 1u << USB2_IRQ_DEVICE;
+  R32_PFIC_IENR1 = 1u << USB2_IRQ_DEVICE;
 }
 
 void usb2_device_stop(void) {
-  USB2_PFIC_DISABLE0 = 1u << USB2_IRQ_DEVICE;
+  R32_PFIC_IRER1 = 1u << USB2_IRQ_DEVICE;
   R8_USB_INT_EN = 0;
   R8_USB_CTRL = USB2_CLEAR_ALL;
   configured = 0;
@@ -325,5 +325,3 @@ void usb2_device_sample_reset(Usb3SampleDone done) {
   sample_done = done;
   withdraw_burst();
 }
-
-int usb2_device_sample_armed(void) { return burst_armed; }

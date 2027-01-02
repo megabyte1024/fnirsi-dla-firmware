@@ -4,11 +4,7 @@
 
 #include "model.h"
 
-#if !defined(MODEL_REG8)
-#define MODEL_REG8(address) (*(volatile uint8_t*)(address))
-#endif
-
-#define R8_GLOB_RESET_KEEP MODEL_REG8(0x40001007u)
+#include "ch569_regs.h"
 
 enum {
   kFactoryByteUnwritten = 0x00,

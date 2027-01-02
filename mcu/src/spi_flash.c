@@ -4,19 +4,7 @@
 
 #include "spi_flash.h"
 
-#if !defined(SPI_FLASH_REG8)
-#define SPI_FLASH_REG8(address) (*(volatile uint8_t*)(address))
-#define SPI_FLASH_REG32(address) (*(volatile uint32_t*)(address))
-#endif
-
-#define R32_PA_DIR SPI_FLASH_REG32(0x40001040u)
-#define R32_PA_OUT SPI_FLASH_REG32(0x40001048u)
-#define R32_PA_CLR SPI_FLASH_REG32(0x4000104Cu)
-#define R8_SPI0_CTRL_MOD SPI_FLASH_REG8(0x40004000u)
-#define R8_SPI0_CTRL_CFG SPI_FLASH_REG8(0x40004001u)
-#define R8_SPI0_CLOCK_DIV SPI_FLASH_REG8(0x40004003u)
-#define R8_SPI0_BUFFER SPI_FLASH_REG8(0x40004004u)
-#define R8_SPI0_INT_FLAG SPI_FLASH_REG8(0x40004006u)
+#include "ch569_regs.h"
 
 #define PIN_CHIP_SELECT (1u << 12)
 #define PIN_CLOCK (1u << 13)

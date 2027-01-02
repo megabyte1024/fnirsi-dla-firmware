@@ -37,6 +37,6 @@ int main(void) {
   usb2_init();
   for (;;) {
     usb2_poll(handle);
-    if (boot_should_leave_unused(&update, &kHardware, usb2_configured(), clock_now_ms())) restart();
+    if (boot_should_leave_unused(&update, &kHardware, usb2_configured(), clock_advance())) restart();
   }
 }
