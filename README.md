@@ -321,11 +321,11 @@ python tools/dla_flash.py mcu build/dla_firmware.bin
 python tools/dla_flash.py fpga build-fpga-32/dla32_fpga.bin
 ```
 
-A ready file from a release holds both parts and is installed in one step. For DLA-16 Plus, with the version of the release
-in place of `VERSION`:
+A ready file from a release holds both parts and is installed in one step. For DLA-16 Plus, with the two
+numbers in the name of the release file in place of `VERSION` and `DESIGN`:
 
 ```
-python tools/dla_flash.py full dla16_VERSION_fpga_16012.bin
+python tools/dla_flash.py full dla16_VERSION_fpga_DESIGN.bin
 ```
 
 The script refuses a firmware file that is incomplete, for example after a broken download, and a file that is no

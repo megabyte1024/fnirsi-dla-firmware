@@ -49,8 +49,8 @@ class Download:
 
 
 COMMON_FILES = (
-    Download("dla_flash.py", FILE_BY_HASH + "41834eeba587212632101476222241cd43783674",
-             "5ae477538d51e76720f50c1215278e7a8dae6d9f4775f8a5ba90d5e8da8a25dc"),
+    Download("dla_flash.py", FILE_BY_HASH + "6d71c7594149176a55d0ffdb17dc3e1f921e70a0",
+             "3bfd6d7f6c7d2fc7c529584825b041cadaba38660b520c899b6702515bc38624"),
     Download("dla_pack.py", FILE_BY_HASH + "6266726af925d6633088e3686a1333ce6c4157b5",
              "eb82d469400863616583f47f25f8a08ed1f2e7b1f2234f8f60349b48471e4ead"),
     Download("dla_installer.bin", f"https://github.com/{REPOSITORY}/releases/download/v0.93/dla_installer.bin",
