@@ -21,11 +21,6 @@ TOP_MODULE = "dla_top"
 PLACEMENT_SEEDS = (3, 4, 2, None, 7, 6, 8, 5)
 TIMING_MET = "All Constraints Met."
 TIMING_VIOLATED = "Slack (VIOLATED)"
-MCU_CLOCK_PERIOD_PS = 8333
-MCU_LINE_MARGIN_LIMIT_PS = 2000
-MCU_LINES_OUT = tuple(f"hspi_data[{bit}]" for bit in range(32)) + ("hspi_valid_out",)
-MCU_LINE_REGISTERS_IN = tuple(f"u_link/bus_q [{bit}]" for bit in range(32)) + ("u_link/valid_q ",)
-LONGEST_PIN_PATH_CELLS = 16
 INPUT_CLOCKS = ("\\u_fast/ioclk_r1", "\\u_fast/ioclk_r2")
 INPUT_BANK_SKEW_LIMIT_PS = 100
 ROUTING_UNROUTED_LIMIT = 100
@@ -34,9 +29,6 @@ STALLED_SEEDS_TO_GIVE_UP = 4
 UNROUTED_2022 = r"Unrouted nets (\d+) at the end of iteration (\d+)\."
 UNROUTED_2024 = r"Unrouted (?:general )?nets at iteration (\d+) \([^)\n]*\): (\d+)(?=[(\n])"
 UNROUTED = re.compile(f"{UNROUTED_2022}|{UNROUTED_2024}")
-MCU_PAD_PREFIX = "hspi_"
-MCU_CLOCK_OUT = "hspi_clk_out"
-MCU_CLOCK_IN = "hspi_clk_in"
 ANY_CELL = re.compile(r"\n(?:\(\*[^\n]*?\*\))?    (V_\w+)\s[^;]*?\\(\S+)\s+\(\s*\n((?:\s*\.\w+ \([^\n]*\n)+)")
 ANY_CELL_PIN = re.compile(r"\.(\w+) \((.*?)\s*\)\s*[,)]")
 ANY_CELL_DELAY = re.compile(r"\( ((?:PORT|IOPATH) \S+(?: \S+)?) \((\d+)\) \((\d+)\) \)")
@@ -63,23 +55,6 @@ def netlist_name(sdf_name: str) -> str:
     return re.sub(r"\\(.)", r"\1", sdf_name)
 
 
-def cells_by_output(sim_text: str) -> dict:
-    by_output, constants, selectors = {}, set(), []
-    for match in ANY_CELL.finditer(sim_text):
-        pins = {pin: net.strip() for pin, net in ANY_CELL_PIN.findall(match.group(3))}
-        if match.group(1) == "V_LUT5" and not any(net for pin, net in pins.items() if pin != "Y"):
-            constants.add(pins.get("Y"))
-        if match.group(1) == "V_MUX2":
-            selectors.append(pins)
-        for output in ("O", "Z", "Q", "DO", "CLKOUT", "CLK_USCM", "CLKOUT0"):
-            if output in pins:
-                by_output[pins[output]] = (match.group(1), match.group(2), pins, output)
-    for pins in selectors:
-        if pins.get("I0") in constants and pins.get("I1") in constants:
-            del pins["I0"], pins["I1"]
-    return by_output
-
-
 def delays_by_cell(sdf_text: str) -> dict:
     cells = {}
     for body in sdf_text.split("( CELL")[1:]:
@@ -90,69 +65,18 @@ def delays_by_cell(sdf_text: str) -> dict:
     return cells
 
 
-def delay_back_to_start(net: str, by_output: dict, delays: dict) -> tuple:
-    least = most = 0
-    for cells_passed in range(LONGEST_PIN_PATH_CELLS):
-        if (net not in by_output or by_output[net][0].startswith("V_PLL") or
-                cells_passed > 0 and net.startswith(MCU_PAD_PREFIX)):
-            return net, least, most
-        kind, instance, pins, output = by_output[net]
-        launching = {"V_FFSYN": "CK", "V_OSERDES": "RCLK"}.get(kind)
-        entry = launching or next((pin for pin in ("I", "I0", "CLK0", "CLK_A", "CLK1", "CLK_B", "SEL") if pins.get(pin)), None)
-        if entry is None:
-            break
-        for part in (f"PORT {entry}", f"IOPATH {entry} {output}"):
-            edges = delays.get(instance, {}).get(part)
-            if edges is None:
-                raise ValueError("routed design cannot be checked; no image written")
-            least, most = least + min(edges), most + max(edges)
-        if launching:
-            return pins[launching], least, most
-        net = pins[entry]
-    raise ValueError("routed design cannot be checked; no image written")
-
-
-def mcu_line_margins(sim_text: str, sdf_text: str) -> dict:
-    by_output, delays = cells_by_output(sim_text), delays_by_cell(sdf_text)
-    registers = {f"\\{name}".strip(): by_output.get(f"\\{name}".strip()) for name in MCU_LINE_REGISTERS_IN}
-    if any(pad not in by_output for pad in MCU_LINES_OUT + (MCU_CLOCK_OUT,)) or None in registers.values():
-        raise ValueError("routed design cannot be checked; no image written")
-    half = MCU_CLOCK_PERIOD_PS // 2
-    clock, clock_least, clock_most = delay_back_to_start(MCU_CLOCK_OUT, by_output, delays)
-    lines = []
-    for pad in MCU_LINES_OUT:
-        line_clock, least, most = delay_back_to_start(pad, by_output, delays)
-        if line_clock != clock:
-            raise ValueError("routed design cannot be checked; no image written")
-        lines.append((least, most))
-    before_in, after_in = [], []
-    for _, instance, pins, _ in registers.values():
-        data_pad, data_least, data_most = delay_back_to_start(pins["D"], by_output, delays)
-        clock_pad, insertion_least, insertion_most = delay_back_to_start(pins["CK"], by_output, delays)
-        if (clock_pad != MCU_CLOCK_IN or not data_pad.startswith(MCU_PAD_PREFIX) or
-                not {"PORT D", "PORT CK"} <= delays.get(instance, {}).keys()):
-            raise ValueError("routed design cannot be checked; no image written")
-        data_port, clock_port = delays[instance]["PORT D"], delays[instance]["PORT CK"]
-        before = insertion_least + min(clock_port) - data_most - max(data_port)
-        before_in.append(before)
-        after_in.append(MCU_CLOCK_PERIOD_PS - (insertion_most + max(clock_port) - data_least - min(data_port)))
-    return {"to MCU before clock": half + clock_least - max(most for _, most in lines),
-            "to MCU after clock": half + min(least for least, _ in lines) - clock_most,
-            "from MCU before clock": min(before_in), "from MCU after clock": min(after_in)}
-
-
-def mcu_lines_safe(sim_text: str, sdf_text: str) -> bool:
-    return min(mcu_line_margins(sim_text, sdf_text).values()) >= MCU_LINE_MARGIN_LIMIT_PS
-
-
 def input_bank_clocks(sim_text: str, sdf_text: str) -> tuple:
-    by_output, delays = cells_by_output(sim_text), delays_by_cell(sdf_text)
+    buffers, pll_clocks, delays = {}, set(), delays_by_cell(sdf_text)
+    for kind, instance, connections in ANY_CELL.findall(sim_text):
+        pins = {pin: net.strip() for pin, net in ANY_CELL_PIN.findall(connections)}
+        buffers[pins.get("CLKOUT")] = instance, pins.get("CLKIN")
+        if kind.startswith("V_PLL"):
+            pll_clocks.add(pins.get("CLKOUT0"))
     plls, arrivals = set(), []
     for clock in INPUT_CLOCKS:
-        _, buffer, pins, _ = by_output.get(clock, ("", "", {}, ""))
-        source = pins.get("CLKIN", "")
+        buffer, source = buffers.get(clock, ("", ""))
         steps = [delays.get(buffer, {}).get(part) for part in ("PORT CLKIN", "IOPATH CLKIN CLKOUT")]
-        if not by_output.get(source, ("",))[0].startswith("V_PLL") or None in steps:
+        if source not in pll_clocks or None in steps:
             raise ValueError("routed design cannot be checked; no image written")
         plls.add(source)
         arrivals.append(sum(max(step) for step in steps))
@@ -241,6 +165,12 @@ def timing_met(report_text: str) -> bool:
     return TIMING_VIOLATED not in report_text and TIMING_MET in report_text
 
 
+def clocks_without_constraint(constraints_text: str, report_text: str) -> list:
+    wanted = re.findall(r"^create(?:_generated)?_clock -name \{(\w+)\}", constraints_text, re.MULTILINE)
+    found = set(re.findall(r"^ +(\w+) +[\d.]+ +\{[\d. ]+\} +(?:Declared|Generated)", report_text, re.MULTILINE))
+    return [clock for clock in wanted if clock not in found]
+
+
 class BuildFailed(Exception):
     pass
 
@@ -297,8 +227,10 @@ def physical_cores(repo: Path) -> int:
 
 def build_script(fpga: Path, model: Model, seed: int | None = None) -> str:
     designs = "".join(f'add_design "{path.as_posix()}"\n' for path in sorted((fpga / "rtl").glob("*.v")))
+    constraints = "".join(f'add_constraint "{(fpga / "constraints" / f"{name}.fdc").as_posix()}"\n'
+                          for name in ("shared", model.name))
     placement = "pnr -mode performance -plc_decongestion 4 -dc_duplication TRUE" + ("" if seed is None else f" -gplace_seed {seed}") + "\n"
-    return (f'{designs}add_constraint "{(fpga / "constraints" / f"{model.name}.fdc").as_posix()}"\n'
+    return (f"{designs}{constraints}"
             "set_arch -family Logos -device PGL22G -speedgrade -6 -package MBG324\n"
             f"compile -top_module {TOP_MODULE}{model.compile_options}\n"
             "synthesize -ads -fanout_guide 200\n"
@@ -350,11 +282,16 @@ def seed_runner(fpga: Path, model: Model, out: Path, pds_bin: Path):
         report_text = report.read_text(errors="replace") if report.is_file() else ""
         if not timing_met(report_text):
             return "timing missed"
+        unconstrained = clocks_without_constraint((fpga / "constraints" / "shared.fdc").read_text(), report_text)
+        if unconstrained:
+            with log.open("a") as output:
+                output.write(f"\nclocks without constraint: {', '.join(unconstrained)}\n")
+            return "build failed"
         synthesized_text, sim_text, sdf_text = ((work / name).read_text(encoding="latin-1") for name in (
             f"synthesize/{TOP_MODULE}_syn.vm", f"generate_netlist/{TOP_MODULE}_sim.v", f"generate_netlist/{TOP_MODULE}_sta.sdf"))
         try:
             lost = lost_signals(synthesized_text, sim_text)
-            if not mcu_lines_safe(sim_text, sdf_text) or not input_banks_start_together(sim_text, sdf_text):
+            if not input_banks_start_together(sim_text, sdf_text):
                 return "timing missed"
         except ValueError:
             return "timing missed"

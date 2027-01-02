@@ -81,7 +81,7 @@ module dla_top #(
   wire [CHANNELS*8-1:0] filtered_samples;
   wire        fast_ready;
 
-  wire        bus_drive;
+  wire        bus_release;
   wire [31:0] bus_out;
   wire        write_strobe;
   wire [14:0] access_register;
@@ -155,10 +155,11 @@ module dla_top #(
 
   wire [OUTPUTS-1:0] output_level;
 
-  clock_200m u_clock (
-      .clk_50m(clk_50m_in),
-      .clk_200m(clk_200m),
-      .clk_ref(clk_ref),
+  pll #(.INPUT_MHZ(50.0), .MULTIPLY(20), .DIVIDE_0(5), .DIVIDE_1(10)) u_clock (
+      .clk_in(clk_50m_in),
+      .hold_0(1'b0),
+      .clk_0(clk_200m),
+      .clk_1(clk_ref),
       .locked(pll_locked)
   );
 
@@ -321,7 +322,7 @@ module dla_top #(
       .RS(1'b0)
   );
 
-  assign hspi_data = bus_drive ? bus_out : 32'bz;
+  assign hspi_data = bus_release ? 32'bz : bus_out;
 
   hspi_link u_link (
       .clk(hspi_clk_in),
@@ -332,7 +333,7 @@ module dla_top #(
       .fpga_ready(hspi_ready_out),
       .fpga_request(hspi_request_out),
       .fpga_valid(hspi_valid_out),
-      .bus_drive(bus_drive),
+      .bus_release(bus_release),
       .bus_out(bus_out),
       .write_strobe(write_strobe),
       .access_register(access_register),

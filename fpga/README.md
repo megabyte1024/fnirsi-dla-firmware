@@ -44,7 +44,10 @@ read has bit 31 set.
 
 Register 0xF5 shows the capture: bit 0 running, bit 1 a block waits for its acknowledgement, bit 2 input clock lost, bit 4 overflow.
 
-- Sources: `rtl/` (Verilog, top module `dla_top`), `constraints/dla16.fdc` and `constraints/dla32.fdc` (pins and clocks).
+- Sources: `rtl/` (Verilog, top module `dla_top`), `constraints/shared.fdc` (clocks, timing of the lines between FPGA and MCU, pins
+  that both models have in common), `constraints/dla16.fdc` and `constraints/dla32.fdc` (pins of the inputs).
+- PDS checks the lines between FPGA and MCU: each of the 32 data lines, valid, request and ready keeps 2 ns before and after the
+  clock edge, in both directions; `build.py` writes no image otherwise.
 - Build: `python fpga/build.py [--model 16|32] [--pds-bin DIR] [--jobs N]` gives `build-fpga/dla16_fpga.bin`, or
   `build-fpga-32/dla32_fpga.bin` with `--model 32`. Install it with `python tools/dla_flash.py fpga FILE`. The build
   adds the text "megabyte DLA16 FPGA design 16012" (or "DLA32" and 32012) after the bitstream; install tools (this repository's

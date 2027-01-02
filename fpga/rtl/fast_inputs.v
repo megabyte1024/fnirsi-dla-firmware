@@ -33,7 +33,9 @@ module fast_inputs #(
   reg        clock_held = 1'b1;
   reg        divider_run = 1'b0;
 
-  input_pll u_pll (.clk_in(clk_ref), .hold(clock_held), .clk_out(ioclk), .locked(locked));
+  pll #(.HOLD_0_ENABLE("TRUE")) u_pll (
+      .clk_in(clk_ref), .hold_0(clock_held), .clk_0(ioclk), .clk_1(), .locked(locked)
+  );
 
   GTP_IOCLKBUF #(.GATE_EN("FALSE")) u_clock_r1 (.CLKIN(ioclk), .DI(1'b0), .CLKOUT(ioclk_r1));
   GTP_IOCLKBUF #(.GATE_EN("FALSE")) u_clock_r2 (.CLKIN(ioclk), .DI(1'b0), .CLKOUT(ioclk_r2));

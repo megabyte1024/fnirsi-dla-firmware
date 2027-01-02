@@ -13,7 +13,7 @@ module hspi_link (
     output reg         fpga_ready = 1'b0,
     output reg         fpga_request = 1'b0,
     output reg         fpga_valid = 1'b0,
-    output reg         bus_drive = 1'b0,
+    output reg         bus_release = 1'b1,
     output reg  [31:0] bus_out = 32'd0,
     output reg         write_strobe = 1'b0,
     output reg  [14:0] access_register = 15'd0,
@@ -152,7 +152,7 @@ module hspi_link (
 
       ACK_REQUEST:
         if (ready_q) begin
-          bus_drive <= 1'b1;
+          bus_release <= 1'b0;
           bus_out <= ACK_CODE;
           fpga_valid <= 1'b1;
           state <= ACK_WORD;
@@ -164,7 +164,7 @@ module hspi_link (
       end
 
       ACK_END: begin
-        bus_drive <= 1'b0;
+        bus_release <= 1'b1;
         fpga_request <= 1'b0;
         state <= ACK_RELEASE;
       end
@@ -186,7 +186,7 @@ module hspi_link (
 
       SEND_SETTLE:
         if (settle == 3'd0) begin
-          bus_drive <= 1'b1;
+          bus_release <= 1'b0;
           bus_out <= header;
           crc_word <= header;
           crc <= CRC_START;
@@ -218,7 +218,7 @@ module hspi_link (
       end
 
       SEND_END: begin
-        bus_drive <= 1'b0;
+        bus_release <= 1'b1;
         fpga_request <= 1'b0;
         reply_due <= 1'b0;
         reply_unacknowledged <= reply_due;
