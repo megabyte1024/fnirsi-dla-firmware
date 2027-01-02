@@ -11,7 +11,7 @@ struct FpgaPort;
 struct DataBlocks;
 
 #define APP_VERSION_MAJOR 0u
-#define APP_VERSION_MINOR 95u
+#define APP_VERSION_MINOR 96u
 #define APP_REPLY_BYTES 64u
 #define APP_VENDOR_REPLY_BYTES 24u
 #define APP_OWN_MARK "megabyte"

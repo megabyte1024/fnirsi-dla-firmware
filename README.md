@@ -126,7 +126,8 @@ Common to every platform:
 - CMake 3.30 or newer and Ninja. KDE neon's own CMake is new enough; Ubuntu 24.04's own `cmake` package (3.28) is not,
   there install a newer one, for example with `sudo snap install cmake --classic` (without the `cmake` package of
   Ubuntu, which would be found first)
-- xPack GNU RISC-V Embedded GCC (built and tested with 15.2.0), its `bin` folder on `PATH`
+- xPack GNU RISC-V Embedded GCC (built and tested with 15.2.0), its `bin` folder on `PATH`. On Windows GCC 15 of MounRiver Studio 3
+  can be used instead (see "How to compile")
 - Git, to clone the repository
 - Python 3.10 or newer, to build FPGA firmware and to install the firmware on the analyzer (packages: see "Install")
 
@@ -149,6 +150,10 @@ depend on each other; build both from the same version of the sources.
 The compiler is the [xPack GNU RISC-V Embedded GCC](https://xpack-dev-tools.github.io/riscv-none-elf-gcc-xpack/).
 Unpack it in any folder and add its `bin` folder to your `PATH`. Instead of `PATH`, the folder can also be named
 in the first `cmake` command: add `-Dxpack_bin=<its bin folder>`, in PowerShell in quotes: `"-Dxpack_bin=<its bin folder>"`.
+
+On Windows GCC 15 of [MounRiver Studio](http://www.mounriver.com/) 3 works as well: add `-Dcompiler=mounriver` to the first `cmake`
+command. It is found in `C:/MounRiver`. If it is installed in another folder, add `"-Dmounriver_bin=<its bin folder>"` too. Both
+compilers make the same files, byte for byte. To change the compiler of an existing `build` folder, also add `--fresh`.
 
 Linux (macOS should work the same way, but was not tested):
 
