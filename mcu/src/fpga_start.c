@@ -50,9 +50,9 @@ static int write_or_report(uint16_t reg, uint16_t value) {
 
 static int read_quietly(uint16_t reg, uint16_t* value) {
   struct FpgaLinkReply answer = {0, 0, 0};
-  if (fpga_link_read(reg, &answer) != kFpgaLinkOk) return -1;
+  const enum FpgaLinkResult result = fpga_link_read(reg, &answer);
   *value = (uint16_t)answer.word;
-  return 0;
+  return result == kFpgaLinkReplyTimeout ? FPGA_READ_WITHOUT_REPLY : result;
 }
 
 const struct FpgaPort fpga_port = {

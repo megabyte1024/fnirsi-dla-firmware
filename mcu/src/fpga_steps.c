@@ -57,7 +57,9 @@ uint16_t fpga_design_for_model(uint8_t model) {
 
 uint8_t fpga_design_fault(const struct FpgaPort* port, uint16_t expected) {
   uint16_t design = 0;
-  if (port->read(REG_DESIGN_ID, &design) != 0) return DATA_FAULT_SETTING_LOST;
+  const int result = port->read(REG_DESIGN_ID, &design);
+  if (result == FPGA_READ_WITHOUT_REPLY) return DATA_FAULT_WRONG_DESIGN;
+  if (result != 0) return DATA_FAULT_SETTING_LOST;
   return design == expected ? DATA_FAULT_NONE : DATA_FAULT_WRONG_DESIGN;
 }
 

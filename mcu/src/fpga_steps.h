@@ -10,6 +10,8 @@
 #define FPGA_DESIGN_ID_DL16 16012u
 #define FPGA_DESIGN_ID_DL32 32012u
 
+#define FPGA_READ_WITHOUT_REPLY 1
+
 struct FpgaPort {
   int (*write)(uint16_t reg, uint16_t value);
   int (*read)(uint16_t reg, uint16_t* value);
