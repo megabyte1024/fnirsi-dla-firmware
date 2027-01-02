@@ -443,6 +443,16 @@ module dla_top #(
           .high_ticks(pwm_active[pwm_number*64+32 +: GENERATOR_PWM_BITS]),
           .out(pwm_level[pwm_number])
       );
+
+      GTP_ODDR_E2 #(.GRS_EN("TRUE")) u_pin (
+          .Q(pwm_out[pwm_number]),
+          .TQ(),
+          .D0(pwm_level[pwm_number]),
+          .D1(pwm_level[pwm_number]),
+          .T(1'b0),
+          .CLK(clk_200m),
+          .RS(1'b0)
+      );
     end
     for (pwm_number = GENERATOR_COUNT; pwm_number < PWM_COUNT; pwm_number = pwm_number + 1) begin : pwm_channel
       pwm_output #(.WIDTH(THRESHOLD_PWM_BITS)) u_pwm (
@@ -454,7 +464,6 @@ module dla_top #(
     end
   endgenerate
 
-  assign pwm_out = pwm_level[GENERATOR_COUNT-1:0];
   assign threshold_level = pwm_level[4];
   assign threshold_sign = pwm_level[5];
 
